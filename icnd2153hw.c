@@ -74,8 +74,8 @@
 //   -t N      stop after N seconds (default: run until Ctrl-C)
 //   -v        print each setup step (to see where a crash happens)
 //
-// Not hardware-tested by its author. The value of -L in particular has to be found
-// on the real panel.
+// Written without access to the hardware and tuned from the owner's reports on the
+// real panel; the findings are collected in TAPASZTALATOK.md.
 
 #define _GNU_SOURCE
 #include <errno.h>

@@ -15,38 +15,18 @@
 # Settings (environment variables):
 #   PICO8_DIR   where PICO-8 is unpacked   (default: ~/pico-8)
 #   FPS         screen grabs per second    (default: 30)
-#   STABLE      1 = experimental filter against grabs taken while PICO-8 is
-#               redrawing: grab three times per PICO-8 frame (FPS defaults to 90)
-#               and show a picture once two grabs in a row are identical
-#               (default: 0)
 #   BRIGHTNESS  panel brightness 1..100    (default: 50)
 #   QBITS       grayscale bits to round away, the -q option of icnd2153hw
 #               (default: 7, which keeps moving pictures free of flicker)
 #   XDISPLAY    X display number to use    (default: :7)
 #   DRIVER_OPTS further icnd2153hw options, e.g. DRIVER_OPTS="-d 6"
-#   KBD         keyboard input device to pass on to the virtual screen (default:
-#               the first /dev/input/by-id/*-event-kbd). Needs the xkeys helper:
-#               sudo apt install -y libx11-dev libxtst-dev && make xkeys
-#   KBLAYOUT    keyboard layout for the virtual screen, e.g. hu (default: us;
-#               needs setxkbmap from the x11-xkb-utils package)
 #
-# Control is by USB gamepad, or by keyboard once the xkeys helper is built.
+# Control is by USB gamepad.
 # Sound needs a USB audio device; without one PICO-8 runs silent.
 
 DIR=$(cd "$(dirname "$0")" && pwd)
 PICO8_DIR=${PICO8_DIR:-$HOME/pico-8}
-STABLE=${STABLE:-0}
-if [ "$STABLE" = 1 ]; then
-  FPS=${FPS:-90}
-  FILTER_OPT=-e
-  # Pass every grab on exactly once; otherwise ffmpeg converts to a constant
-  # frame rate and floods the pipe with duplicates.
-  FFMPEG_OPT="-fps_mode passthrough"
-else
-  FPS=${FPS:-30}
-  FILTER_OPT=
-  FFMPEG_OPT=
-fi
+FPS=${FPS:-30}
 BRIGHTNESS=${BRIGHTNESS:-50}
 QBITS=${QBITS:-7}
 XDISPLAY=${XDISPLAY:-:7}
@@ -78,7 +58,7 @@ fi
 Xvfb "$XDISPLAY" -screen 0 128x128x24 >/dev/null 2>&1 &
 XVFB_PID=$!
 PICO_PID=
-trap 'kill $XKEYS_PID $PICO_PID $XVFB_PID 2>/dev/null' EXIT
+trap 'kill $PICO_PID $XVFB_PID 2>/dev/null' EXIT
 trap 'exit 0' INT TERM
 sleep 1
 
@@ -93,17 +73,6 @@ if ! kill -0 "$PICO_PID" 2>/dev/null; then
   exit 1
 fi
 
-# Pass a real keyboard on to the virtual screen, if the helper is built.
-XKEYS_PID=
-KBD=${KBD:-$(ls /dev/input/by-id/*-event-kbd 2>/dev/null | head -n 1)}
-if [ -x "$DIR/xkeys" ] && [ -n "$KBD" ]; then
-  [ -n "$KBLAYOUT" ] && DISPLAY=$XDISPLAY setxkbmap "$KBLAYOUT" 2>/dev/null
-  DISPLAY=$XDISPLAY "$DIR/xkeys" "$KBD" &
-  XKEYS_PID=$!
-  echo "keyboard: $KBD"
-fi
-
 ffmpeg -loglevel error -f x11grab -draw_mouse 0 -framerate "$FPS" \
-  -video_size 128x128 -i "$XDISPLAY" $FFMPEG_OPT \
-  -f rawvideo -pix_fmt rgb24 - |
-  sudo "$DIR/icnd2153hw" -s $FILTER_OPT -b "$BRIGHTNESS" -q "$QBITS" $DRIVER_OPTS
+  -video_size 128x128 -i "$XDISPLAY" -f rawvideo -pix_fmt rgb24 - |
+  sudo "$DIR/icnd2153hw" -s -b "$BRIGHTNESS" -q "$QBITS" $DRIVER_OPTS
