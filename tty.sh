@@ -59,8 +59,10 @@ sleep 1
 # No borders or scrollbar, so the text starts in the top-left pixel. The tmux
 # window keeps the panel's size even when a larger terminal attaches, and the
 # status line is off to save a row.
-DISPLAY=$XDISPLAY xterm -fn "$FONT" -geometry "$GEOMETRY+0+0" -b 0 -bw 0 +sb \
-  -bg black -fg white \
+# Bold text uses the same font: with boldMode off xterm does not fake bold by
+# drawing every letter twice one pixel apart, which smears such a small font.
+DISPLAY=$XDISPLAY xterm -fn "$FONT" -fb "$FONT" -xrm 'XTerm*boldMode: false' \
+  -geometry "$GEOMETRY+0+0" -b 0 -bw 0 +sb -bg black -fg white \
   -e tmux new-session -A -s "$SESSION" \; set-option -g window-size smallest \
   \; set-option -g status off >/tmp/tty-panel.log 2>&1 &
 XTERM_PID=$!
