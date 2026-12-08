@@ -16,7 +16,7 @@
 #   FPS         frames per second grabbed  (default: 30)
 #   BRIGHTNESS  panel brightness 1..100    (default: 50)
 #   QBITS       grayscale bits to round away, the -q option of icnd2153hw
-#               (default: 0)
+#               (default: 7, which keeps moving pictures free of flicker)
 #   XDISPLAY    X display number to use    (default: :7)
 #
 # Control is by USB gamepad: the virtual screen has no keyboard.
@@ -26,7 +26,7 @@ DIR=$(cd "$(dirname "$0")" && pwd)
 PICO8_DIR=${PICO8_DIR:-$HOME/pico-8}
 FPS=${FPS:-30}
 BRIGHTNESS=${BRIGHTNESS:-50}
-QBITS=${QBITS:-0}
+QBITS=${QBITS:-7}
 XDISPLAY=${XDISPLAY:-:7}
 
 # The 64-bit build on a 64-bit system, otherwise the dynamically linked 32-bit one.

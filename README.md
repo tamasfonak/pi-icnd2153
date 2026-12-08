@@ -41,8 +41,13 @@ A kapcsolók teljes listája az `icnd2153hw.c` elején található.
 
 ## Ismert korlát
 
-30-as fényerő alatt a halvány részek enyhén villognak. Ez a chip működéséből adódik:
-a legfinomabb fényerőlépcsők csak ritkán ismétlődnek.
+A chip a fényerő legfinomabb lépcsőit 128 pásztázási menetre osztja szét, ezért:
+
+- álló képnél 30-as fényerő alatt a halvány részek enyhén villognak;
+- mozgó képnél minden képváltás újraindítja ezt a ciklust, ami a halvány felületeken
+  villogást okoz. Erre való a `-q` kapcsoló: `-q 7` csak azokat a fényerőszinteket
+  használja, amelyeket a chip minden menetben egyformán mutat. A `pico8.sh` alapból
+  ezt használja (`QBITS=7`), cserébe színenként 128 szint marad.
 
 ## Források
 
