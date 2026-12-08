@@ -1,0 +1,34 @@
+# Start the PICO-8 demo on the panel at boot.
+#
+# Install:    sudo cp panel-demo.service /etc/systemd/system/
+#             sudo systemctl daemon-reload
+#             sudo systemctl enable --now panel-demo
+# Stop:       sudo systemctl stop panel-demo      (needed before running pico8.sh
+#                                                  or tty.sh by hand)
+# Start:      sudo systemctl start panel-demo
+# Remove:     sudo systemctl disable --now panel-demo
+# Messages:   journalctl -u panel-demo -e
+#
+# The paths assume user pi and the repository in /home/pi/panel-spwm. To show
+# another cartridge or change the brightness, edit the lines below, copy the file
+# again and run: sudo systemctl daemon-reload && sudo systemctl restart panel-demo
+
+[Unit]
+Description=PICO-8 demo on the ICND2153 LED panel
+After=multi-user.target
+
+[Service]
+Type=simple
+User=pi
+Environment=HOME=/home/pi
+Environment=BRIGHTNESS=50
+WorkingDirectory=/home/pi/panel-spwm
+# A lock file left behind by a power cut would keep the virtual screen from starting.
+ExecStartPre=-/bin/rm -f /tmp/.X7-lock /tmp/.X11-unix/X7
+ExecStart=/home/pi/panel-spwm/pico8.sh -run /home/pi/panel-spwm/demo.p8
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target
