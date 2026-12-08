@@ -13,9 +13,11 @@
 #
 # Settings (environment variables):
 #   PICO8_DIR   where PICO-8 is unpacked   (default: ~/pico-8)
-#   FPS         screen grabs per second    (default: 90, three per PICO-8 frame;
-#               a picture is shown once two grabs in a row are identical,
-#               which filters out grabs taken while PICO-8 is redrawing)
+#   FPS         screen grabs per second    (default: 30)
+#   STABLE      1 = experimental filter against grabs taken while PICO-8 is
+#               redrawing: grab three times per PICO-8 frame (FPS defaults to 90)
+#               and show a picture once two grabs in a row are identical
+#               (default: 0)
 #   BRIGHTNESS  panel brightness 1..100    (default: 50)
 #   QBITS       grayscale bits to round away, the -q option of icnd2153hw
 #               (default: 7, which keeps moving pictures free of flicker)
@@ -27,7 +29,18 @@
 
 DIR=$(cd "$(dirname "$0")" && pwd)
 PICO8_DIR=${PICO8_DIR:-$HOME/pico-8}
-FPS=${FPS:-90}
+STABLE=${STABLE:-0}
+if [ "$STABLE" = 1 ]; then
+  FPS=${FPS:-90}
+  FILTER_OPT=-e
+  # Pass every grab on exactly once; otherwise ffmpeg converts to a constant
+  # frame rate and floods the pipe with duplicates.
+  FFMPEG_OPT="-fps_mode passthrough"
+else
+  FPS=${FPS:-30}
+  FILTER_OPT=
+  FFMPEG_OPT=
+fi
 BRIGHTNESS=${BRIGHTNESS:-50}
 QBITS=${QBITS:-7}
 XDISPLAY=${XDISPLAY:-:7}
@@ -70,9 +83,7 @@ if ! kill -0 "$PICO_PID" 2>/dev/null; then
   exit 1
 fi
 
-# -fps_mode passthrough: pass every grab on exactly once. Without it ffmpeg tries to
-# turn the grab into a constant frame rate and floods the pipe with duplicates.
 ffmpeg -loglevel error -f x11grab -draw_mouse 0 -framerate "$FPS" \
-  -video_size 128x128 -i "$XDISPLAY" -fps_mode passthrough \
+  -video_size 128x128 -i "$XDISPLAY" $FFMPEG_OPT \
   -f rawvideo -pix_fmt rgb24 - |
-  sudo "$DIR/icnd2153hw" -s -e -b "$BRIGHTNESS" -q "$QBITS" $DRIVER_OPTS
+  sudo "$DIR/icnd2153hw" -s $FILTER_OPT -b "$BRIGHTNESS" -q "$QBITS" $DRIVER_OPTS
