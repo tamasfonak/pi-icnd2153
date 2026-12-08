@@ -40,9 +40,6 @@
 //   -c R,G,B  colour for pattern 0 (default 255,0,0)
 //   -b N      brightness 1..100 (default 50)
 //   -q N      zero the lowest N of the 14 grayscale bits (default 0)
-//   -k X      dark-colour correction: how many clock periods a LED stays on too long
-//             every time it is switched on (default 0 = off; try 4, 8, 12). Without
-//             it dark colours come out too bright and washed out towards grey.
 //   -L N      how many words the GPIO row pulses are delayed in the chain to line up
 //             with the clock coming out of the PWM FIFO (default 3; try 0..7)
 //   -G N      empty words in the gap between rows (default 4, range 4..16)
@@ -306,22 +303,12 @@ static uint16_t lut[256];
 static uint8_t img[H][W][3];
 static uint32_t *stream;
 
-// 8-bit colour -> 14-bit chip value: CIE1931 curve as in rpi-rgb-led-matrix.
-//
-// The chip shows a value v as (v >> 7) clock periods of light on each of the 128
-// passes of its cycle, plus one more period on (v & 127) of those passes. If a LED
-// stays on `extra` periods too long each time it is switched on, the light is
-// v + 128 * extra once every pass is lit (v >= 128), and (v & 127) * (1 + extra)
-// below that. The wanted light t is mapped back through that model.
-static void make_lut(int brightness, int drop_bits, double extra) {
+static void make_lut(int brightness, int drop_bits) {
   for (int c = 0; c < 256; c++) {
     double v = c * brightness / 255.0;
     double l = (v <= 8) ? v / 902.3 : pow((v + 16) / 116.0, 3);
-    double t = l * 16383.0;
-    if (extra > 0) t = (t < 128.0 * (1 + extra)) ? t / (1 + extra) : t - 128.0 * extra;
-    long out = lround(t);
+    long out = lround(l * 16383.0);
     if (out > 16383) out = 16383;
-    if (out < 0) out = 0;
     lut[c] = (uint16_t)(out & ~((1L << drop_bits) - 1));
   }
 }
@@ -452,14 +439,13 @@ static void shutdown_hw(void) {
 int main(int argc, char **argv) {
   int brightness = 50, drop_bits = 0, seconds = 0, divider = 32, dma_chan = 10, opt;
   int from_stdin = 0, updates = 0;
-  double update_s = 0, extra = 0;
-  while ((opt = getopt(argc, argv, "p:c:b:q:k:L:G:D:f:d:F:M:t:ivs")) != -1) {
+  double update_s = 0;
+  while ((opt = getopt(argc, argv, "p:c:b:q:L:G:D:f:d:F:M:t:ivs")) != -1) {
     switch (opt) {
       case 'p': pattern = atoi(optarg); break;
       case 'c': sscanf(optarg, "%d,%d,%d", &solid[0], &solid[1], &solid[2]); break;
       case 'b': brightness = atoi(optarg); break;
       case 'q': drop_bits = atoi(optarg); break;
-      case 'k': extra = atof(optarg); break;
       case 'L': lat_words = atoi(optarg); break;
       case 'G': gap_words = atoi(optarg); break;
       case 'D': divider = atoi(optarg); break;
@@ -480,7 +466,7 @@ int main(int argc, char **argv) {
       lat_words < 0 || lat_words > 7 || gap_words < 4 || gap_words > 16 ||
       divider < 2 || divider > 4095 || first_burst < 1 || first_burst > BURST ||
       dly < 0 || fps < 1 || pattern < 0 || pattern > 2 || dma_chan < 0 ||
-      dma_chan > 14 || extra < 0 || extra > 64) {
+      dma_chan > 14) {
     fprintf(stderr, "option out of range\n");
     return 1;
   }
@@ -533,7 +519,7 @@ int main(int argc, char **argv) {
 
   stream = malloc(UPLOAD_CLKS * sizeof(uint32_t));
   if (!stream) { perror("malloc"); shutdown_hw(); return 1; }
-  make_lut(brightness, drop_bits, extra);
+  make_lut(brightness, drop_bits);
 
   // Chip setup while the clock is still stopped.
   step("send chip setup");
