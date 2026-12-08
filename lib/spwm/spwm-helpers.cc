@@ -959,6 +959,9 @@ void spwm_apply_panel_env_overrides(SPWM_Panel_Settings *spwm_settings) {
   spwm_apply_int_env_override("SPWM_RGB_UPLOAD_LAT_SPACER_CLK_COUNT",
                               spwm_is_non_negative_env_int,
                               &spwm_settings->rgb_upload_lat_spacer_clk_count);
+  spwm_apply_int_env_override("SPWM_UPLOAD_EMPTY_MSB_BITS",
+                              spwm_is_non_negative_env_int,
+                              &spwm_settings->upload_empty_msb_bits);
   spwm_apply_int_env_override("SPWM_OE_DURING_UPLOAD_CLK_COUNT",
                               spwm_is_positive_env_int,
                               &spwm_settings->oe_during_upload_clk_count);
