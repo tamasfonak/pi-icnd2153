@@ -37,6 +37,11 @@
 //                 -f rawvideo -pix_fmt rgb24 - | sudo ./icnd2153hw -s
 //               ffmpeg -loglevel error -re -stream_loop -1 -i anim.gif
 //                 -vf scale=128:128 -f rawvideo -pix_fmt rgb24 - | sudo ./icnd2153hw -s
+//   -e        with -s: show a frame only after it has arrived twice in a row. For
+//             sources that are sampled, such as a screen grab: a grab taken while
+//             the screen is being redrawn is seen only once and is dropped. The
+//             source must then deliver every picture at least twice (grab at 3x
+//             the frame rate of what is being shown).
 //   -p N      pattern: 0 solid colour, 1 colour ramps, 2 moving bar,
 //             3 row-alignment test (single-pixel lines along the panel's scan rows:
 //             they must be sharp, with black between them, when -L is right)
@@ -466,9 +471,9 @@ static void shutdown_hw(void) {
 
 int main(int argc, char **argv) {
   int brightness = 50, drop_bits = 0, seconds = 0, divider = 32, dma_chan = 10, opt;
-  int from_stdin = 0, updates = 0;
+  int from_stdin = 0, updates = 0, stable_only = 0;
   double update_s = 0;
-  while ((opt = getopt(argc, argv, "p:c:b:q:L:G:D:f:d:F:M:t:ivs")) != -1) {
+  while ((opt = getopt(argc, argv, "p:c:b:q:L:G:D:f:d:F:M:t:ivse")) != -1) {
     switch (opt) {
       case 'p': pattern = atoi(optarg); break;
       case 'c': sscanf(optarg, "%d,%d,%d", &solid[0], &solid[1], &solid[2]); break;
@@ -485,6 +490,7 @@ int main(int argc, char **argv) {
       case 'i': reinit_each_pass = 1; break;
       case 'v': verbose = 1; break;
       case 's': from_stdin = 1; break;
+      case 'e': stable_only = 1; break;
       default:
         fprintf(stderr, "see the comment at the top of icnd2153hw.c for options\n");
         return 1;
@@ -618,9 +624,17 @@ int main(int argc, char **argv) {
     // hardware, so waiting for input does not disturb the picture.
     // A frame identical to the one on the panel is not uploaded again: the chip
     // keeps the picture, and every upload briefly disturbs the display.
-    static uint8_t shown[H][W][3];
-    int have_shown = 0, skipped = 0;
+    static uint8_t shown[H][W][3], last[H][W][3];
+    int have_shown = 0, have_last = 0, skipped = 0, dropped = 0;
     while (!stop_flag && read_frame()) {
+      if (stable_only) {
+        // Wait until the same frame has come twice; a frame seen once is either
+        // new (its repeat follows) or a half-drawn grab (it never repeats).
+        int repeat = have_last && memcmp(last, img, sizeof(img)) == 0;
+        memcpy(last, img, sizeof(img));
+        have_last = 1;
+        if (!repeat) { dropped++; continue; }
+      }
       if (have_shown && memcmp(shown, img, sizeof(img)) == 0) { skipped++; continue; }
       double t0 = now_s();
       build_stream(stream);
@@ -631,6 +645,7 @@ int main(int argc, char **argv) {
       have_shown = 1;
     }
     if (skipped) printf("unchanged frames skipped: %d\n", skipped);
+    if (dropped) printf("frames seen only once (waited for the repeat): %d\n", dropped);
     while (!stop_flag) usleep(100000);
   } else {
     draw(0);

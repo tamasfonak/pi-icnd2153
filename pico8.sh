@@ -13,7 +13,9 @@
 #
 # Settings (environment variables):
 #   PICO8_DIR   where PICO-8 is unpacked   (default: ~/pico-8)
-#   FPS         frames per second grabbed  (default: 30)
+#   FPS         screen grabs per second    (default: 90, three per PICO-8 frame;
+#               a picture is shown once two grabs in a row are identical,
+#               which filters out grabs taken while PICO-8 is redrawing)
 #   BRIGHTNESS  panel brightness 1..100    (default: 50)
 #   QBITS       grayscale bits to round away, the -q option of icnd2153hw
 #               (default: 7, which keeps moving pictures free of flicker)
@@ -25,7 +27,7 @@
 
 DIR=$(cd "$(dirname "$0")" && pwd)
 PICO8_DIR=${PICO8_DIR:-$HOME/pico-8}
-FPS=${FPS:-30}
+FPS=${FPS:-90}
 BRIGHTNESS=${BRIGHTNESS:-50}
 QBITS=${QBITS:-7}
 XDISPLAY=${XDISPLAY:-:7}
@@ -70,4 +72,4 @@ fi
 
 ffmpeg -loglevel error -f x11grab -draw_mouse 0 -framerate "$FPS" \
   -video_size 128x128 -i "$XDISPLAY" -f rawvideo -pix_fmt rgb24 - |
-  sudo "$DIR/icnd2153hw" -s -b "$BRIGHTNESS" -q "$QBITS" $DRIVER_OPTS
+  sudo "$DIR/icnd2153hw" -s -e -b "$BRIGHTNESS" -q "$QBITS" $DRIVER_OPTS
