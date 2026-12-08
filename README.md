@@ -36,6 +36,7 @@ PICO-8:
     sudo apt install -y xvfb ffmpeg libsdl2-2.0-0
     ./pico8.sh
     ./pico8.sh -run "$PWD/test.p8"    # tesztábra: a 16 szín, szélek, sarkok, mozgás
+    ./pico8.sh -run "$PWD/demo.p8"    # látványdemó: plazma, csillagmező, alagút, terminál
 
 Szöveges terminál a panelen (25×16 karakter az alap 5x8-as betűvel):
 
