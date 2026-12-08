@@ -42,9 +42,14 @@
 //             the screen is being redrawn is seen only once and is dropped. The
 //             source must then deliver every picture at least twice (grab at 3x
 //             the frame rate of what is being shown).
+//   -g N      chip register set, numbered as the FM6353 profiles in the catalog of
+//             kingdo9/rpi-rgb-led-matrix_pwm_experiment (1..8 and 11, the ones for
+//             1/32 scan; default 1 = the fork's built-in set). The sets differ in
+//             LED current and in per-colour settings that affect ghosting.
 //   -p N      pattern: 0 solid colour, 1 colour ramps, 2 moving bar,
 //             3 row-alignment test (single-pixel lines along the panel's scan rows:
-//             they must be sharp, with black between them, when -L is right)
+//             they must be sharp, with black between them, when -L is right),
+//             4 ghost test (a few small white and coloured blocks on black)
 //   -c R,G,B  colour for pattern 0 (default 255,0,0)
 //   -b N      brightness 1..100 (default 50)
 //   -q N      round away the lowest N of the 14 grayscale bits (default 0). The chip
@@ -101,7 +106,23 @@ enum {
   W = 128, H = 128, CHIPS = 8, SCAN = 32, BURST = 138,
   UPLOAD_CLKS = SCAN * 16 * CHIPS * 16
 };
-static const uint16_t REG[5] = {0x0008, 0x1f70, 0x6707, 0x40f7, 0x0040};
+// Register sets, copied from lib/spwm/registertest/data/fm6353.profiles of the fork
+// (entries tagged Scan_32 only). Five registers, each with a word for the red,
+// green and blue driver chips; LAT lengths 2,4,6,8,10 select the register.
+struct regset { int id; uint16_t w[5][3]; };
+static const struct regset REGSETS[] = {
+  {1,  {{0x0008,0x0008,0x0008},{0x1f70,0x1f70,0x1f70},{0x6707,0x6707,0x6707},{0x40f7,0x40f7,0x40f7},{0x0040,0x0040,0x0040}}},
+  {2,  {{0x0008,0x0008,0x0008},{0x5ff0,0x5ff0,0x5ff0},{0x5fcd,0x5bcd,0x57cd},{0x6846,0x6846,0x6846},{0x4a00,0x4a30,0x4a30}}},
+  {3,  {{0x0008,0x0008,0x0008},{0x1fb8,0x1fb8,0x1fb8},{0x639c,0x4b9c,0x439c},{0x40f7,0x40f7,0x40f7},{0x0070,0x0070,0x0070}}},
+  {4,  {{0x0008,0x0008,0x0008},{0x1ff8,0x1ff8,0x1ff8},{0x679a,0x4b9a,0x439a},{0x40f7,0x40f7,0x40f7},{0x0040,0x0040,0x0040}}},
+  {5,  {{0x0008,0x0008,0x0008},{0x5ff8,0x5ff8,0x5ff8},{0x539c,0x5b9c,0x5f9c},{0x40f7,0x4007,0x4007},{0x0040,0x4040,0x4040}}},
+  {6,  {{0x0008,0x0008,0x0008},{0x1f70,0x1f70,0x1f70},{0x5f9c,0x539c,0x579c},{0x40f7,0x40f7,0x40f7},{0x0040,0x0040,0x0040}}},
+  {7,  {{0x0008,0x0008,0x0008},{0x5f70,0x5f70,0x5f70},{0x7f9c,0x679c,0x5f9c},{0x40f7,0x40f7,0x40f7},{0x0040,0x0040,0x0040}}},
+  {8,  {{0x0008,0x0008,0x0008},{0x1f70,0x1f70,0x1f70},{0x7f9c,0x679c,0x5f9c},{0x40f7,0x40f7,0x40f7},{0x0040,0x0040,0x0040}}},
+  {11, {{0x0008,0x0008,0x0008},{0x1ff8,0x1ff8,0x1ff8},{0x7f9c,0x679c,0x5f9c},{0x40f7,0x40f7,0x40f7},{0x0040,0x0040,0x0040}}},
+};
+static const struct regset *regs = &REGSETS[0];
+static uint32_t COLOUR_PINS[3];             // red, green and blue data pins
 
 // ---- peripherals (BCM2837, Pi 3) -----------------------------------------------
 #define PERI_PHYS 0x3F000000u
@@ -296,13 +317,19 @@ static void lat_pulses(int n) {
   slow_clock();
 }
 
-static void send_reg(uint16_t word, int lat_n) {
+// One register write: the same 16-bit word to every chip of a colour, with the
+// red, green and blue data lines carrying their own words.
+static void send_reg(const uint16_t word[3], int lat_n) {
   int remaining = CHIPS * 16;
   GPCLR = DATA | LAT | CLK;
   for (int chip = 0; chip < CHIPS; chip++)
     for (int bit = 15; bit >= 0; bit--) {
+      uint32_t high = 0;
+      for (int c = 0; c < 3; c++)
+        if (word[c] & (1u << bit)) high |= COLOUR_PINS[c];
       if (remaining == lat_n) GPSET = LAT;
-      if (word & (1u << bit)) GPSET = DATA; else GPCLR = DATA;
+      GPCLR = DATA & ~high;
+      GPSET = high;
       pause_writes(dly + 4);                // data setup time before the clock edge
       slow_clock();
       remaining--;
@@ -318,7 +345,7 @@ static void init_seq(int with_vsync) {
   if (with_vsync) lat_pulses(3);
   for (int i = 0; i < 5; i++) {
     lat_pulses(14);
-    send_reg(REG[i], 2 * (i + 1));
+    send_reg(regs->w[i], 2 * (i + 1));
   }
 }
 
@@ -409,6 +436,13 @@ static void draw(int t) {
       } else if (pattern == 2) {
         int bar = ((x - t * 2) & 127) < 8;
         px[0] = px[1] = px[2] = bar ? 255 : 40;
+      } else if (pattern == 4) {
+        // Small blocks on black: any ghost shows up as a faint copy beside them.
+        static const uint8_t col[4][3] = {{255,255,255},{255,0,0},{0,255,0},{0,0,255}};
+        int k = y / 32, in = (x >= 10 && x < 16 && (y % 32) >= 8 && (y % 32) < 18);
+        px[0] = in ? col[k][0] : 0;
+        px[1] = in ? col[k][1] : 0;
+        px[2] = in ? col[k][2] : 0;
       } else {
         // Scan rows run along the picture's vertical direction (the panel is
         // mounted rotated), so vertical lines exercise single scan rows: every
@@ -473,12 +507,14 @@ int main(int argc, char **argv) {
   int brightness = 50, drop_bits = 0, seconds = 0, divider = 32, dma_chan = 10, opt;
   int from_stdin = 0, updates = 0, stable_only = 0;
   double update_s = 0;
-  while ((opt = getopt(argc, argv, "p:c:b:q:L:G:D:f:d:F:M:t:ivse")) != -1) {
+  int regset_id = 1;
+  while ((opt = getopt(argc, argv, "p:c:b:q:g:L:G:D:f:d:F:M:t:ivse")) != -1) {
     switch (opt) {
       case 'p': pattern = atoi(optarg); break;
       case 'c': sscanf(optarg, "%d,%d,%d", &solid[0], &solid[1], &solid[2]); break;
       case 'b': brightness = atoi(optarg); break;
       case 'q': drop_bits = atoi(optarg); break;
+      case 'g': regset_id = atoi(optarg); break;
       case 'L': lat_words = atoi(optarg); break;
       case 'G': gap_words = atoi(optarg); break;
       case 'D': divider = atoi(optarg); break;
@@ -499,13 +535,18 @@ int main(int argc, char **argv) {
   if (brightness < 1 || brightness > 100 || drop_bits < 0 || drop_bits > 13 ||
       lat_words < 0 || lat_words > 7 || gap_words < 4 || gap_words > 16 ||
       divider < 2 || divider > 4095 || first_burst < 1 || first_burst > BURST ||
-      dly < 0 || fps < 1 || pattern < 0 || pattern > 3 || dma_chan < 0 ||
+      dly < 0 || fps < 1 || pattern < 0 || pattern > 4 || dma_chan < 0 ||
       dma_chan > 14) {
     fprintf(stderr, "option out of range\n");
     return 1;
   }
 
   step("map peripherals");
+  regs = NULL;
+  for (unsigned i = 0; i < sizeof(REGSETS) / sizeof(REGSETS[0]); i++)
+    if (REGSETS[i].id == regset_id) regs = &REGSETS[i];
+  if (!regs) { fprintf(stderr, "unknown register set (use 1..8 or 11)\n"); return 1; }
+
   int fd = open("/dev/mem", O_RDWR | O_SYNC);
   if (fd < 0) { perror("/dev/mem (run with sudo)"); return 1; }
   gpio = map_peri(fd, GPIO_OFF);
@@ -538,7 +579,10 @@ int main(int argc, char **argv) {
   static const int pins[] = {18, 17, 4, 22, 23, 24, 25, 15,
                              11, 27, 7, 8, 9, 10, 12, 5, 6, 19, 13, 20};
   for (int p = 0; p < 2; p++)
-    for (int c = 0; c < 6; c++) DATA |= RGB[p][c];
+    for (int c = 0; c < 6; c++) {
+      DATA |= RGB[p][c];
+      COLOUR_PINS[c % 3] |= RGB[p][c];
+    }
   GPCLR = DATA | OE | CLK | LAT | ROWPINS;
   for (unsigned i = 0; i < sizeof(pins) / sizeof(pins[0]); i++) gpio_function(pins[i], 1);
 
@@ -609,9 +653,9 @@ int main(int argc, char **argv) {
   printf("hardware scan: clock %.2f MHz, row %.1f us, pass %.0f us = %.0f passes/s, "
          "full 14-bit cycle %.0f ms\n",
          bit_mhz / 2, pass_us / SCAN, pass_us, 1e6 / pass_us, pass_us * 128 / 1000);
-  printf("chain: %d control blocks, L=%d, gap %d words, first burst %d; DMA %s "
+  printf("register set %d; chain: %d control blocks, L=%d, gap %d words, first burst %d; DMA %s "
          "(cs %08x, debug %08x), PWM status %08x\n",
-         ncb, lat_words, gap_words, first_burst,
+         regs->id, ncb, lat_words, gap_words, first_burst,
          (c1 != c2 && c1 != 0) ? "running" : "NOT RUNNING",
          (unsigned)dma[DMA_CS], (unsigned)dma[DMA_DEBUG], (unsigned)pwm[PWM_STA]);
   pwm[PWM_STA] = 0x1FC;                     // clear the error flags for the exit report
