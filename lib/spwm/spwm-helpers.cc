@@ -2008,7 +2008,8 @@ SPWM_Pixel_Block_GPIO_Bits spwm_repack_pixel_block_gpio_bits(
     int spwm_bitplane_stride,
     int spwm_start_bit,
     int spwm_active_bits,
-    gpio_bits_t spwm_rgb_mask) {
+    gpio_bits_t spwm_rgb_mask,
+    int spwm_empty_msb_bits) {
   SPWM_Pixel_Block_GPIO_Bits spwm_block_gpio_bits = {{0}};
   if (spwm_pixel_base == nullptr || spwm_active_bits <= 0) {
     return spwm_block_gpio_bits;
@@ -2017,7 +2018,14 @@ SPWM_Pixel_Block_GPIO_Bits spwm_repack_pixel_block_gpio_bits(
   const int spwm_clamped_pwm_bits =
       spwm_active_bits > SPWM_WORD_BIT_COUNT ? SPWM_WORD_BIT_COUNT
                                              : spwm_active_bits;
-  const int spwm_word_bit_base = SPWM_WORD_BIT_COUNT - spwm_clamped_pwm_bits;
+  // Some chips use fewer grayscale bits than the 16-bit word and require the
+  // leading (first clocked) bits to stay zero, so shift the value down.
+  const int spwm_clamped_empty_msb_bits =
+      std::max(0, std::min(spwm_empty_msb_bits,
+                           SPWM_WORD_BIT_COUNT - spwm_clamped_pwm_bits));
+  const int spwm_word_bit_base =
+      SPWM_WORD_BIT_COUNT - spwm_clamped_pwm_bits -
+      spwm_clamped_empty_msb_bits;
   for (int spwm_source_bit = 0;
        spwm_source_bit < spwm_clamped_pwm_bits;
        ++spwm_source_bit) {
@@ -2253,8 +2261,11 @@ void spwm_upload_framebuffer_blocks(
       std::max(0, std::min(spwm_active_bits, SPWM_WORD_BIT_COUNT));
   // Repack leaves the leading entries zero. Route only its populated tail;
   // the emitter still clocks every SPWM word position, including those zeros.
+  const int spwm_empty_msb_bits =
+      std::max(0, std::min(spwm_settings.upload_empty_msb_bits,
+                           SPWM_WORD_BIT_COUNT - spwm_clamped_active_bits));
   const int spwm_first_populated_word_bit =
-      SPWM_WORD_BIT_COUNT - spwm_clamped_active_bits;
+      SPWM_WORD_BIT_COUNT - spwm_clamped_active_bits - spwm_empty_msb_bits;
   const bool spwm_split_horizontal_lanes =
       spwm_full_height_upload &&
       spwm_data_layout_splits_horizontal_lanes(spwm_data_layout);
@@ -2372,14 +2383,16 @@ void spwm_upload_framebuffer_blocks(
               spwm_framebuffer_view.columns,
               spwm_start_bit,
               spwm_active_bits,
-              spwm_rgb_mask);
+              spwm_rgb_mask,
+              spwm_empty_msb_bits);
           const SPWM_Pixel_Block_GPIO_Bits spwm_right_block_gpio_bits =
               spwm_repack_pixel_block_gpio_bits(
                   spwm_row_base + spwm_column_route.second_column,
                   spwm_framebuffer_view.columns,
                   spwm_start_bit,
                   spwm_active_bits,
-                  spwm_rgb_mask);
+                  spwm_rgb_mask,
+                  spwm_empty_msb_bits);
           spwm_combine_split_double_row_upload_blocks(
               &spwm_block_gpio_bits, spwm_right_block_gpio_bits,
               spwm_row_source_bits, spwm_split_left_destination_bits,
@@ -2393,7 +2406,8 @@ void spwm_upload_framebuffer_blocks(
                 spwm_framebuffer_view.columns,
                 spwm_start_bit,
                 spwm_active_bits,
-                spwm_rgb_mask);
+                spwm_rgb_mask,
+                spwm_empty_msb_bits);
             if (spwm_serial_columns) {
               spwm_apply_full_height_serial_upload_mapping(
                   &spwm_block_gpio_bits, spwm_row_source_bits,

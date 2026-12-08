@@ -70,6 +70,7 @@ struct SPWM_Panel_Settings {
   int default_data_layout;        // SPWM_Data_Layout selected by option 0.
   int upload_channels_per_chip;   // Driver outputs per cascaded chip.
   int upload_word_bits;           // Bits shifted per grayscale word.
+  int upload_empty_msb_bits;      // Leading word bits that must stay zero (chip grayscale < word).
   int upload_chip_count;          // 0 => derive from columns/channels_per_chip.
   int rgb_upload_lat_spacer_clk_count;  // SPWM_RGB_UPLOAD_LAT_SPACER_CLK_COUNT
   int end_of_frame_extra_row_cycles;  // SPWM_END_OF_FRAME_EXTRA_ROW_CYCLES

@@ -66,6 +66,7 @@ SPWM_Panel_Settings spwm_make_default_panel_settings() {
       SPWM_DATA_LAYOUT_FULL_HEIGHT_LEFT_RGB2;
   spwm_settings.upload_channels_per_chip = 16;
   spwm_settings.upload_word_bits = 16;
+  spwm_settings.upload_empty_msb_bits = 0;
   spwm_settings.upload_chip_count = 0;  // derive from columns / channels_per_chip
   spwm_settings.rgb_upload_lat_spacer_clk_count = 0;
   spwm_settings.auto_tune_oe_gaps = true;
@@ -277,6 +278,10 @@ static const SPWM_Panel_Settings SPWM_FM6353_SETTINGS = []() {
   spwm_settings.oe_after_upload_clk_count = 212;
   spwm_settings.oe_clk_look_behind = 0;
   spwm_settings.oe_clk_length = 138;
+  // FM6353/ICN2053/ICND2153 use at most 14 grayscale bits of the 16-bit word.
+  // DMD_STM32 (gclk_bits = 14) keeps the two leading bits empty; setting them
+  // corrupts pixels at the scan-group boundary rows.
+  spwm_settings.upload_empty_msb_bits = 2;
   spwm_settings.oe_style = SPWM_OE_STYLE_FM6363;
   return spwm_settings;
 }();
