@@ -41,6 +41,7 @@
 //   -F N      frames per second for pattern 2 (default 30)
 //   -M N      DMA channel (default 10)
 //   -t N      stop after N seconds (default: run until Ctrl-C)
+//   -v        print each setup step (to see where a crash happens)
 //
 // Not hardware-tested by its author. The value of -L in particular has to be found
 // on the real panel.
@@ -111,8 +112,8 @@ enum { MEM_SIZE = 256 * 1024, POOL_OFF = MEM_SIZE - 4096, POOL_MAX = 1024 };
 static int mbox_fd = -1;
 static uint32_t mem_handle, mem_bus;
 static void *mem_virt;
-static struct cb *cbs;
-static uint32_t *pool;
+static volatile struct cb *cbs;
+static volatile uint32_t *pool;
 static int ncb, npool;
 
 // One property-tag call to the firmware; returns the first value word.
@@ -147,7 +148,7 @@ static void add_cb(uint32_t value, uint32_t dst_bus, int paced) {
   if ((ncb + 1) * (int)sizeof(struct cb) > POOL_OFF) {
     fprintf(stderr, "control block area full\n"); exit(1);
   }
-  struct cb *c = &cbs[ncb];
+  volatile struct cb *c = &cbs[ncb];
   c->ti = TI_NO_WIDE | TI_WAIT_RESP | (paced ? (TI_DEST_DREQ | TI_PERMAP_PWM) : 0);
   c->src = pool_word(value);
   c->dst = dst_bus;
@@ -240,8 +241,13 @@ static int request_vsync(void) {
 }
 
 // ---- CPU side: commands, registers, picture data ---------------------------------
-static int dly = 3;
+static int dly = 3, verbose = 0;
 static volatile sig_atomic_t stop_flag;
+
+// Progress line for -v, written unbuffered so it survives a crash.
+static void step(const char *what) {
+  if (verbose) fprintf(stderr, "step: %s\n", what);
+}
 
 static inline void pause_writes(int n) { for (int i = 0; i < n; i++) GPSET = 0; }
 
@@ -398,7 +404,7 @@ static void shutdown_hw(void) {
 
 int main(int argc, char **argv) {
   int brightness = 50, drop_bits = 0, seconds = 0, divider = 32, dma_chan = 10, opt;
-  while ((opt = getopt(argc, argv, "p:c:b:q:L:G:D:f:d:F:M:t:i")) != -1) {
+  while ((opt = getopt(argc, argv, "p:c:b:q:L:G:D:f:d:F:M:t:iv")) != -1) {
     switch (opt) {
       case 'p': pattern = atoi(optarg); break;
       case 'c': sscanf(optarg, "%d,%d,%d", &solid[0], &solid[1], &solid[2]); break;
@@ -413,6 +419,7 @@ int main(int argc, char **argv) {
       case 'M': dma_chan = atoi(optarg); break;
       case 't': seconds = atoi(optarg); break;
       case 'i': reinit_each_pass = 1; break;
+      case 'v': verbose = 1; break;
       default:
         fprintf(stderr, "see the comment at the top of icnd2153hw.c for options\n");
         return 1;
@@ -427,6 +434,7 @@ int main(int argc, char **argv) {
     return 1;
   }
 
+  step("map peripherals");
   int fd = open("/dev/mem", O_RDWR | O_SYNC);
   if (fd < 0) { perror("/dev/mem (run with sudo)"); return 1; }
   gpio = map_peri(fd, GPIO_OFF);
@@ -434,6 +442,7 @@ int main(int argc, char **argv) {
   cm = map_peri(fd, CM_OFF);
   dma_all = map_peri(fd, DMA_OFF);
 
+  step("allocate DMA memory");
   mbox_fd = open("/dev/vcio", 0);
   if (mbox_fd < 0) { perror("/dev/vcio"); return 1; }
   mem_handle = mbox_call(0x3000c, MEM_SIZE, 4096, 0xC, 3);
@@ -444,12 +453,16 @@ int main(int argc, char **argv) {
   if (mem_virt == MAP_FAILED) { perror("mmap DMA memory"); shutdown_hw(); return 1; }
   cbs = mem_virt;
   pool = (uint32_t *)((char *)mem_virt + POOL_OFF);
+  if (verbose)
+    fprintf(stderr, "step: memory handle %u, bus %08x, mapped at %p\n",
+            (unsigned)mem_handle, (unsigned)mem_bus, mem_virt);
 
   signal(SIGINT, on_signal);
   signal(SIGTERM, on_signal);
   signal(SIGHUP, on_signal);
   signal(SIGALRM, on_signal);
 
+  step("set up pins");
   // Pins: everything a plain output and low for now (OE too).
   static const int pins[] = {18, 17, 4, 22, 23, 24, 25, 15,
                              11, 27, 7, 8, 9, 10, 12, 5, 6, 19, 13, 20};
@@ -458,6 +471,7 @@ int main(int argc, char **argv) {
   GPCLR = DATA | OE | CLK | LAT | ROWPINS;
   for (unsigned i = 0; i < sizeof(pins) / sizeof(pins[0]); i++) gpio_function(pins[i], 1);
 
+  step("build scan chains");
   // Two copies of the scan: A is the normal endless loop, B has VSYNC and returns
   // to A.
   build_chain(0, &a_first, &a_last);
@@ -471,11 +485,14 @@ int main(int argc, char **argv) {
   make_lut(brightness, drop_bits);
 
   // Chip setup while the clock is still stopped.
+  step("send chip setup");
   init_seq(1);
 
   // PWM clock from PLLD (500 MHz), PWM channel 1 as a 32-bit serializer fed by DMA.
+  step("stop PWM");
   pwm[PWM_CTL] = 0;
   usleep(100);
+  step("set PWM clock");
   cm[CM_PWMCTL] = CM_PASSWD | CM_KILL;
   usleep(100);
   while (cm[CM_PWMCTL] & CM_BUSY) ;
@@ -484,6 +501,7 @@ int main(int argc, char **argv) {
   cm[CM_PWMCTL] = CM_PASSWD | CM_SRC_PLLD | CM_ENAB;
   usleep(100);
   while (!(cm[CM_PWMCTL] & CM_BUSY)) ;
+  step("configure PWM");
   pwm[PWM_RNG1] = 32;
   usleep(100);
   pwm[PWM_CTL] = CLRF1;
@@ -496,6 +514,7 @@ int main(int argc, char **argv) {
   gpio_function(18, 2);                     // ALT5 = PWM0
 
   // Start the DMA in the VSYNC copy, so the scan begins with a clean row 0.
+  step("start DMA");
   dma = dma_all + dma_chan * 0x100 / 4;
   dma_all[0xFF0 / 4] |= BIT(dma_chan);
   dma[DMA_CS] = DMA_RESET;
@@ -505,6 +524,7 @@ int main(int argc, char **argv) {
   dma[DMA_DEBUG] = 7;
   dma[DMA_CS] = BIT(28) | (15u << 20) | (15u << 16) | DMA_ACTIVE;
 
+  step("running");
   usleep(50000);
   uint32_t c1 = dma[DMA_CONBLK];
   usleep(1000);
