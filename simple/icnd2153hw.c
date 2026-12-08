@@ -1,0 +1,551 @@
+// icnd2153hw.c - like icnd2153.c, but the panel's grayscale clock (GCLK, the OE pin)
+// and the row switching come from hardware, so Linux interrupts cannot disturb them.
+//
+// Setup (fixed): Raspberry Pi 3B+, Active-3 style adapter with "regular" pinout,
+// 128x128 panel, ICND2153AP column drivers, shift-register row driver, 1/32 scan,
+// two HUB75 inputs (TOP = chain 0, MIDDLE = chain 1).
+//
+// How it works:
+//   - GPIO18 (OE) is the Pi's hardware PWM output. In serializer mode the PWM unit
+//     shifts out 32-bit words; the word 0xAAAAAAAA is 16 clock pulses.
+//   - A DMA channel feeds the PWM unit from an endless chain of control blocks:
+//     138 pulses per row, then a gap of empty words. In the gap the same chain
+//     writes the GPIO set/clear registers to give the row-shift pulse (A, plus C on
+//     the wrap to row 0). No CPU is involved, so the timing is exact.
+//   - The program only shifts the picture data in (CLK, LAT, RGB pins); that is not
+//     timing critical. VSYNC is done by the DMA chain too: a second copy of the
+//     chain has VSYNC in its wrap gap, and the program routes the scan through that
+//     copy once after each upload pass.
+//
+// Protocol sources: the FM6353 profile of this repository (init sequence, register
+// values, row pulses, upload order, first burst of 78 after VSYNC), board707's
+// DMD_STM32 and n0cturnality's ESP32-ICND2153-Panel (14-bit values with the two top
+// bits 0, two upload passes each ending with VSYNC). The PWM/DMA/mailbox setup
+// follows the method used by rpi_ws281x and pigpio.
+//
+// Build:  make icnd2153hw
+// Run:    sudo ./icnd2153hw -p 0 -c 255,0,0 -t 20
+//
+// Options:
+//   -p N      pattern: 0 solid colour, 1 colour ramps, 2 moving bar
+//   -c R,G,B  colour for pattern 0 (default 255,0,0)
+//   -b N      brightness 1..100 (default 50)
+//   -q N      zero the lowest N of the 14 grayscale bits (default 0)
+//   -L N      how many words the GPIO row pulses are delayed in the chain to line up
+//             with the clock coming out of the PWM FIFO (default 3; try 0..7)
+//   -G N      empty words in the gap between rows (default 4, range 4..16)
+//   -D N      PWM clock divider; clock pulses run at 250/N MHz (default 32 = 7.8 MHz)
+//   -f N      clock pulses in the first burst after VSYNC (default 78, as the fork)
+//   -d N      extra GPIO writes per data clock edge during upload (default 3)
+//   -i        re-send the registers before every upload pass
+//   -F N      frames per second for pattern 2 (default 30)
+//   -M N      DMA channel (default 10)
+//   -t N      stop after N seconds (default: run until Ctrl-C)
+//
+// Not hardware-tested by its author. The value of -L in particular has to be found
+// on the real panel.
+
+#define _GNU_SOURCE
+#include <fcntl.h>
+#include <math.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <time.h>
+#include <unistd.h>
+
+#define BIT(n) (1u << (n))
+
+// ---- pins ("regular" mapping) --------------------------------------------------
+enum {
+  OE = BIT(18), CLK = BIT(17), LAT = BIT(4),
+  RA = BIT(22), RB = BIT(23), RC = BIT(24), RD = BIT(25), RE = BIT(15),
+  ROWPINS = RA | RB | RC | RD | RE
+};
+static const uint32_t RGB[2][6] = {         // per chain: R1 G1 B1 R2 G2 B2
+  {BIT(11), BIT(27), BIT(7), BIT(8), BIT(9), BIT(10)},
+  {BIT(12), BIT(5), BIT(6), BIT(19), BIT(13), BIT(20)},
+};
+static uint32_t DATA;
+
+enum {
+  W = 128, H = 128, CHIPS = 8, SCAN = 32, BURST = 138,
+  UPLOAD_CLKS = SCAN * 16 * CHIPS * 16
+};
+static const uint16_t REG[5] = {0x0008, 0x1f70, 0x6707, 0x40f7, 0x0040};
+
+// ---- peripherals (BCM2837, Pi 3) -----------------------------------------------
+#define PERI_PHYS 0x3F000000u
+#define PERI_BUS  0x7E000000u
+#define GPIO_OFF  0x200000u
+#define PWM_OFF   0x20C000u
+#define CM_OFF    0x101000u
+#define DMA_OFF   0x007000u
+
+static volatile uint32_t *gpio, *pwm, *cm, *dma_all, *dma;
+#define GPSET gpio[7]
+#define GPCLR gpio[10]
+
+// PWM registers (word index) and bits.
+enum { PWM_CTL = 0, PWM_STA = 1, PWM_DMAC = 2, PWM_RNG1 = 4, PWM_FIF1 = 6 };
+enum { PWEN1 = BIT(0), MODE1 = BIT(1), USEF1 = BIT(5), CLRF1 = BIT(6) };
+// Clock manager: PWM clock control/divider.
+enum { CM_PWMCTL = 40, CM_PWMDIV = 41 };
+#define CM_PASSWD 0x5A000000u
+enum { CM_SRC_PLLD = 6, CM_ENAB = BIT(4), CM_KILL = BIT(5), CM_BUSY = BIT(7) };
+// DMA channel registers (word index) and bits.
+enum { DMA_CS = 0, DMA_CONBLK = 1, DMA_DEBUG = 8 };
+enum { DMA_ACTIVE = BIT(0), DMA_END = BIT(1), DMA_INT = BIT(2) };
+#define DMA_RESET 0x80000000u
+enum { TI_WAIT_RESP = BIT(3), TI_DEST_DREQ = BIT(6), TI_NO_WIDE = BIT(26) };
+#define TI_PERMAP_PWM (5u << 16)
+
+struct cb { uint32_t ti, src, dst, len, stride, next, pad[2]; };
+
+// ---- DMA-visible memory (from the VideoCore mailbox, mapped uncached) -----------
+enum { MEM_SIZE = 256 * 1024, POOL_OFF = MEM_SIZE - 4096, POOL_MAX = 1024 };
+static int mbox_fd = -1;
+static uint32_t mem_handle, mem_bus;
+static void *mem_virt;
+static struct cb *cbs;
+static uint32_t *pool;
+static int ncb, npool;
+
+// One property-tag call to the firmware; returns the first value word.
+static uint32_t mbox_call(uint32_t tag, uint32_t a, uint32_t b, uint32_t c, int nargs) {
+  uint32_t p[16];
+  int i = 0;
+  p[i++] = 0; p[i++] = 0;
+  p[i++] = tag; p[i++] = nargs * 4; p[i++] = nargs * 4;
+  p[i++] = a;
+  if (nargs > 1) p[i++] = b;
+  if (nargs > 2) p[i++] = c;
+  p[i++] = 0;
+  p[0] = i * 4;
+  if (ioctl(mbox_fd, _IOWR(100, 0, char *), p) < 0) { perror("mailbox ioctl"); exit(1); }
+  return p[5];
+}
+
+static uint32_t cb_bus(int i) { return mem_bus + (uint32_t)i * sizeof(struct cb); }
+
+// Bus address of a constant word the DMA can read (each value is stored once).
+static uint32_t pool_word(uint32_t v) {
+  for (int i = 0; i < npool; i++)
+    if (pool[i] == v) return mem_bus + POOL_OFF + i * 4;
+  if (npool >= POOL_MAX) { fprintf(stderr, "constant pool full\n"); exit(1); }
+  pool[npool] = v;
+  return mem_bus + POOL_OFF + (npool++) * 4;
+}
+
+// Append a control block that writes one word to dst; `paced` blocks wait for the
+// PWM FIFO, the others run immediately.
+static void add_cb(uint32_t value, uint32_t dst_bus, int paced) {
+  if ((ncb + 1) * (int)sizeof(struct cb) > POOL_OFF) {
+    fprintf(stderr, "control block area full\n"); exit(1);
+  }
+  struct cb *c = &cbs[ncb];
+  c->ti = TI_NO_WIDE | TI_WAIT_RESP | (paced ? (TI_DEST_DREQ | TI_PERMAP_PWM) : 0);
+  c->src = pool_word(value);
+  c->dst = dst_bus;
+  c->len = 4;
+  c->stride = 0;
+  c->next = cb_bus(ncb + 1);
+  c->pad[0] = c->pad[1] = 0;
+  ncb++;
+}
+
+// ---- scan chains ----------------------------------------------------------------
+static int lat_words = 3, gap_words = 4, first_burst = 78;
+
+struct ev { int m, set; uint32_t mask; };   // GPIO write at the start of output word m
+enum { MAX_WORDS = 2048, MAX_EV = 512 };
+static uint32_t words[MAX_WORDS];
+static struct ev evs[MAX_EV];
+static int nwords, nev;
+
+static void add_ev(int m, int set, uint32_t mask) {
+  evs[nev].m = m; evs[nev].set = set; evs[nev].mask = mask; nev++;
+}
+
+// n clock pulses as PWM words: "10" bit pairs, MSB first.
+static void add_burst(int n) {
+  for (; n >= 16; n -= 16) words[nwords++] = 0xAAAAAAAAu;
+  if (n > 0) words[nwords++] = 0xAAAAAAAAu & ~((1u << (32 - 2 * n)) - 1);
+}
+
+// Gap between rows: empty words, with the row-shift pulse on A during the second
+// one (C together with A on the wrap). With VSYNC: extra empty words in which LAT
+// is held high for three clocks, followed by one spacer clock as the fork does.
+static void add_gap(int wrap, int with_vsync) {
+  int base = nwords;
+  for (int g = 0; g < gap_words; g++) words[nwords++] = 0;
+  add_ev(base + 1, 1, wrap ? (RA | RC) : RA);
+  add_ev(base + 2, 0, RA | RC);
+  if (wrap && with_vsync) {
+    for (int g = 0; g < 4; g++) words[nwords++] = 0;
+    int m = base + 3;
+    add_ev(m, 1, LAT);
+    for (int i = 0; i < 3; i++) { add_ev(m, 1, CLK); add_ev(m, 0, CLK); }
+    add_ev(m, 0, LAT);
+    add_ev(m, 1, CLK);
+    add_ev(m, 0, CLK);
+  }
+}
+
+// Build one full pass (wrap gap, row 0, gap, row 1, ... row 31) as control blocks.
+// An event meant for the start of output word m is placed after the block that
+// queues word m + lat_words, because the PWM FIFO delays the clock by that much.
+static void build_chain(int with_vsync, int *first, int *last) {
+  nwords = nev = 0;
+  for (int r = 0; r < SCAN; r++) {
+    add_gap(r == 0, with_vsync);
+    add_burst((r == 0 && with_vsync) ? first_burst : BURST);
+  }
+  *first = ncb;
+  for (int j = 0; j < nwords; j++) {
+    for (int e = 0; e < nev; e++)
+      if (evs[e].m == j - 1 - lat_words)
+        add_cb(evs[e].mask, PERI_BUS + GPIO_OFF + (evs[e].set ? 0x1C : 0x28), 0);
+    add_cb(words[j], PERI_BUS + PWM_OFF + 0x18, 1);
+  }
+  *last = ncb - 1;
+}
+
+static int a_first, a_last, b_first, b_last, a_nwords;
+
+// Route the scan through the VSYNC copy of the chain exactly once.
+static int request_vsync(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  double limit = ts.tv_sec + ts.tv_nsec * 1e-9 + 0.5;
+  cbs[a_last].next = cb_bus(b_first);
+  int seen = 0;
+  for (;;) {
+    uint32_t cur = dma[DMA_CONBLK];
+    int in_b = cur >= cb_bus(b_first) && cur <= cb_bus(b_last);
+    if (!seen && in_b) { seen = 1; cbs[a_last].next = cb_bus(a_first); }
+    if (seen && !in_b) break;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    if (ts.tv_sec + ts.tv_nsec * 1e-9 > limit) {
+      cbs[a_last].next = cb_bus(a_first);
+      return 0;
+    }
+  }
+  usleep(200);                              // let the FIFO delay pass as well
+  return 1;
+}
+
+// ---- CPU side: commands, registers, picture data ---------------------------------
+static int dly = 3;
+static volatile sig_atomic_t stop_flag;
+
+static inline void pause_writes(int n) { for (int i = 0; i < n; i++) GPSET = 0; }
+
+static inline void slow_clock(void) {
+  GPSET = CLK; pause_writes(dly + 4);
+  GPCLR = CLK; pause_writes(dly + 4);
+}
+
+static void lat_pulses(int n) {
+  GPCLR = DATA | LAT | CLK;
+  GPSET = LAT;
+  for (int i = 0; i < n; i++) slow_clock();
+  GPCLR = LAT;
+  slow_clock();
+}
+
+static void send_reg(uint16_t word, int lat_n) {
+  int remaining = CHIPS * 16;
+  GPCLR = DATA | LAT | CLK;
+  for (int chip = 0; chip < CHIPS; chip++)
+    for (int bit = 15; bit >= 0; bit--) {
+      if (remaining == lat_n) GPSET = LAT;
+      if (word & (1u << bit)) GPSET = DATA; else GPCLR = DATA;
+      slow_clock();
+      remaining--;
+    }
+  GPCLR = LAT;
+  GPCLR = DATA;
+}
+
+// Pre-activate, enable outputs, optional VSYNC, then the five registers.
+static void init_seq(int with_vsync) {
+  lat_pulses(14);
+  lat_pulses(12);
+  if (with_vsync) lat_pulses(3);
+  for (int i = 0; i < 5; i++) {
+    lat_pulses(14);
+    send_reg(REG[i], 2 * (i + 1));
+  }
+}
+
+static uint16_t lut[256];
+static uint8_t img[H][W][3];
+static uint32_t *stream;
+
+static void make_lut(int brightness, int drop_bits) {
+  for (int c = 0; c < 256; c++) {
+    double v = c * brightness / 255.0;
+    double l = (v <= 8) ? v / 902.3 : pow((v + 16) / 116.0, 3);
+    long out = lround(l * 16383.0);
+    if (out > 16383) out = 16383;
+    lut[c] = (uint16_t)(out & ~((1L << drop_bits) - 1));
+  }
+}
+
+// Picture -> 65536 per-clock pin words. Mounting as Remap:128,128|64,0w|0,0w.
+// Wire order: scan row, output channel 0..15, chip 0..7, value MSB first; LAT on
+// the last bit of the last chip is the data latch.
+static void build_stream(uint32_t *s) {
+  static uint16_t v[2][64][128][3];
+  for (int vy = 0; vy < H; vy++)
+    for (int vx = 0; vx < W; vx++) {
+      int chain = (vx >= 64) ? 0 : 1, y = vx & 63, x = 127 - vy;
+      for (int c = 0; c < 3; c++) v[chain][y][x][c] = lut[img[vy][vx][c]];
+    }
+  int n = 0;
+  for (int r = 0; r < SCAN; r++)
+    for (int ch = 0; ch < 16; ch++)
+      for (int chip = 0; chip < CHIPS; chip++) {
+        int x = chip * 16 + ch;
+        for (int bit = 15; bit >= 0; bit--) {
+          uint32_t w = 0;
+          for (int p = 0; p < 2; p++)
+            for (int c = 0; c < 3; c++) {
+              if ((v[p][r][x][c] >> bit) & 1) w |= RGB[p][c];
+              if ((v[p][r + SCAN][x][c] >> bit) & 1) w |= RGB[p][3 + c];
+            }
+          if (chip == CHIPS - 1 && bit == 0) w |= LAT;
+          s[n++] = w;
+        }
+      }
+}
+
+static int reinit_each_pass = 0;
+
+// Show the picture in `stream`: two upload passes, each followed by VSYNC.
+static void update(void) {
+  for (int pass = 0; pass < 2; pass++) {
+    if (reinit_each_pass) init_seq(0);
+    for (int i = 0; i < UPLOAD_CLKS; i++) {
+      uint32_t bits = stream[i];
+      GPCLR = DATA & ~bits;
+      GPSET = bits;
+      GPSET = CLK;
+      pause_writes(dly);
+      GPCLR = CLK | LAT;
+      pause_writes(dly);
+    }
+    GPCLR = DATA;
+    if (!request_vsync()) fprintf(stderr, "VSYNC not seen: is the DMA chain running?\n");
+  }
+}
+
+// ---- test patterns ---------------------------------------------------------------
+static int pattern = 0, fps = 30, solid[3] = {255, 0, 0};
+
+static void draw(int t) {
+  for (int y = 0; y < H; y++)
+    for (int x = 0; x < W; x++) {
+      uint8_t *px = img[y][x];
+      if (pattern == 0) {
+        px[0] = solid[0]; px[1] = solid[1]; px[2] = solid[2];
+      } else if (pattern == 1) {
+        int band = y / 32, lvl = x * 2;
+        px[0] = (band == 0 || band == 3) ? lvl : 0;
+        px[1] = (band == 1 || band == 3) ? lvl : 0;
+        px[2] = (band == 2 || band == 3) ? lvl : 0;
+      } else {
+        int bar = ((x - t * 2) & 127) < 8;
+        px[0] = px[1] = px[2] = bar ? 255 : 40;
+      }
+    }
+}
+
+// ---- setup / teardown --------------------------------------------------------------
+static void on_signal(int s) { (void)s; stop_flag = 1; }
+
+static void gpio_function(int pin, uint32_t fn) {
+  volatile uint32_t *fsel = &gpio[pin / 10];
+  int shift = (pin % 10) * 3;
+  *fsel = (*fsel & ~(7u << shift)) | (fn << shift);
+}
+
+static volatile uint32_t *map_peri(int fd, uint32_t off) {
+  void *p = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, PERI_PHYS + off);
+  if (p == MAP_FAILED) { perror("mmap peripheral"); exit(1); }
+  return p;
+}
+
+// Stop the hardware clock and give the memory back to the firmware.
+static void shutdown_hw(void) {
+  if (dma) { dma[DMA_CS] = DMA_RESET; usleep(100); }
+  if (pwm) { pwm[PWM_CTL] = 0; usleep(100); }
+  if (gpio) {
+    gpio_function(18, 1);
+    GPCLR = DATA | OE | CLK | LAT | ROWPINS;
+  }
+  if (mem_handle) {
+    mbox_call(0x3000e, mem_handle, 0, 0, 1);
+    mbox_call(0x3000f, mem_handle, 0, 0, 1);
+    mem_handle = 0;
+  }
+}
+
+int main(int argc, char **argv) {
+  int brightness = 50, drop_bits = 0, seconds = 0, divider = 32, dma_chan = 10, opt;
+  while ((opt = getopt(argc, argv, "p:c:b:q:L:G:D:f:d:F:M:t:i")) != -1) {
+    switch (opt) {
+      case 'p': pattern = atoi(optarg); break;
+      case 'c': sscanf(optarg, "%d,%d,%d", &solid[0], &solid[1], &solid[2]); break;
+      case 'b': brightness = atoi(optarg); break;
+      case 'q': drop_bits = atoi(optarg); break;
+      case 'L': lat_words = atoi(optarg); break;
+      case 'G': gap_words = atoi(optarg); break;
+      case 'D': divider = atoi(optarg); break;
+      case 'f': first_burst = atoi(optarg); break;
+      case 'd': dly = atoi(optarg); break;
+      case 'F': fps = atoi(optarg); break;
+      case 'M': dma_chan = atoi(optarg); break;
+      case 't': seconds = atoi(optarg); break;
+      case 'i': reinit_each_pass = 1; break;
+      default:
+        fprintf(stderr, "see the comment at the top of icnd2153hw.c for options\n");
+        return 1;
+    }
+  }
+  if (brightness < 1 || brightness > 100 || drop_bits < 0 || drop_bits > 13 ||
+      lat_words < 0 || lat_words > 7 || gap_words < 4 || gap_words > 16 ||
+      divider < 2 || divider > 4095 || first_burst < 1 || first_burst > BURST ||
+      dly < 0 || fps < 1 || pattern < 0 || pattern > 2 || dma_chan < 0 ||
+      dma_chan > 14) {
+    fprintf(stderr, "option out of range\n");
+    return 1;
+  }
+
+  int fd = open("/dev/mem", O_RDWR | O_SYNC);
+  if (fd < 0) { perror("/dev/mem (run with sudo)"); return 1; }
+  gpio = map_peri(fd, GPIO_OFF);
+  pwm = map_peri(fd, PWM_OFF);
+  cm = map_peri(fd, CM_OFF);
+  dma_all = map_peri(fd, DMA_OFF);
+
+  mbox_fd = open("/dev/vcio", 0);
+  if (mbox_fd < 0) { perror("/dev/vcio"); return 1; }
+  mem_handle = mbox_call(0x3000c, MEM_SIZE, 4096, 0xC, 3);
+  if (!mem_handle) { fprintf(stderr, "firmware memory allocation failed\n"); return 1; }
+  mem_bus = mbox_call(0x3000d, mem_handle, 0, 0, 1);
+  mem_virt = mmap(NULL, MEM_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, fd,
+                  mem_bus & ~0xC0000000u);
+  if (mem_virt == MAP_FAILED) { perror("mmap DMA memory"); shutdown_hw(); return 1; }
+  cbs = mem_virt;
+  pool = (uint32_t *)((char *)mem_virt + POOL_OFF);
+
+  signal(SIGINT, on_signal);
+  signal(SIGTERM, on_signal);
+  signal(SIGHUP, on_signal);
+  signal(SIGALRM, on_signal);
+
+  // Pins: everything a plain output and low for now (OE too).
+  static const int pins[] = {18, 17, 4, 22, 23, 24, 25, 15,
+                             11, 27, 7, 8, 9, 10, 12, 5, 6, 19, 13, 20};
+  for (int p = 0; p < 2; p++)
+    for (int c = 0; c < 6; c++) DATA |= RGB[p][c];
+  GPCLR = DATA | OE | CLK | LAT | ROWPINS;
+  for (unsigned i = 0; i < sizeof(pins) / sizeof(pins[0]); i++) gpio_function(pins[i], 1);
+
+  // Two copies of the scan: A is the normal endless loop, B has VSYNC and returns
+  // to A.
+  build_chain(0, &a_first, &a_last);
+  a_nwords = nwords;
+  build_chain(1, &b_first, &b_last);
+  cbs[a_last].next = cb_bus(a_first);
+  cbs[b_last].next = cb_bus(a_first);
+
+  stream = malloc(UPLOAD_CLKS * sizeof(uint32_t));
+  if (!stream) { perror("malloc"); shutdown_hw(); return 1; }
+  make_lut(brightness, drop_bits);
+
+  // Chip setup while the clock is still stopped.
+  init_seq(1);
+
+  // PWM clock from PLLD (500 MHz), PWM channel 1 as a 32-bit serializer fed by DMA.
+  pwm[PWM_CTL] = 0;
+  usleep(100);
+  cm[CM_PWMCTL] = CM_PASSWD | CM_KILL;
+  usleep(100);
+  while (cm[CM_PWMCTL] & CM_BUSY) ;
+  cm[CM_PWMDIV] = CM_PASSWD | ((uint32_t)divider << 12);
+  cm[CM_PWMCTL] = CM_PASSWD | CM_SRC_PLLD;
+  cm[CM_PWMCTL] = CM_PASSWD | CM_SRC_PLLD | CM_ENAB;
+  usleep(100);
+  while (!(cm[CM_PWMCTL] & CM_BUSY)) ;
+  pwm[PWM_RNG1] = 32;
+  usleep(100);
+  pwm[PWM_CTL] = CLRF1;
+  usleep(100);
+  pwm[PWM_DMAC] = BIT(31) | (7u << 8) | 3u;
+  usleep(100);
+  pwm[PWM_CTL] = USEF1 | MODE1;
+  usleep(100);
+  pwm[PWM_CTL] = USEF1 | MODE1 | PWEN1;
+  gpio_function(18, 2);                     // ALT5 = PWM0
+
+  // Start the DMA in the VSYNC copy, so the scan begins with a clean row 0.
+  dma = dma_all + dma_chan * 0x100 / 4;
+  dma_all[0xFF0 / 4] |= BIT(dma_chan);
+  dma[DMA_CS] = DMA_RESET;
+  usleep(100);
+  dma[DMA_CS] = DMA_INT | DMA_END;
+  dma[DMA_CONBLK] = cb_bus(b_first);
+  dma[DMA_DEBUG] = 7;
+  dma[DMA_CS] = BIT(28) | (15u << 20) | (15u << 16) | DMA_ACTIVE;
+
+  usleep(50000);
+  uint32_t c1 = dma[DMA_CONBLK];
+  usleep(1000);
+  uint32_t c2 = dma[DMA_CONBLK];
+  double bit_mhz = 500.0 / divider;
+  double pass_us = a_nwords * 32 / bit_mhz;
+  printf("hardware scan: clock %.2f MHz, row %.1f us, pass %.0f us = %.0f passes/s, "
+         "full 14-bit cycle %.0f ms\n",
+         bit_mhz / 2, pass_us / SCAN, pass_us, 1e6 / pass_us, pass_us * 128 / 1000);
+  printf("chain: %d control blocks, L=%d, gap %d words, first burst %d; DMA %s "
+         "(cs %08x, debug %08x), PWM status %08x\n",
+         ncb, lat_words, gap_words, first_burst,
+         (c1 != c2 && c1 != 0) ? "running" : "NOT RUNNING",
+         (unsigned)dma[DMA_CS], (unsigned)dma[DMA_DEBUG], (unsigned)pwm[PWM_STA]);
+  pwm[PWM_STA] = 0x1FC;                     // clear the error flags for the exit report
+  fflush(stdout);
+
+  if (seconds > 0) alarm(seconds);
+
+  draw(0);
+  build_stream(stream);
+  update();
+  for (int t = 1; !stop_flag; t++) {
+    if (pattern == 2) {
+      draw(t);
+      build_stream(stream);
+      update();
+      usleep(1000000 / fps);
+    } else {
+      usleep(100000);
+    }
+  }
+
+  uint32_t sta = pwm[PWM_STA];
+  printf("exit: PWM status %08x%s%s, DMA debug %08x\n", (unsigned)sta,
+         (sta & BIT(4)) ? " (clock had gaps)" : "",
+         (sta & BIT(8)) ? " (bus error)" : "", (unsigned)dma[DMA_DEBUG]);
+  memset(img, 0, sizeof(img));
+  build_stream(stream);
+  update();
+  usleep(5000);
+  shutdown_hw();
+  return 0;
+}
