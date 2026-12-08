@@ -63,6 +63,10 @@ A chip a fényerő legfinomabb lépcsőit 128 pásztázási menetre osztja szét
   használja, amelyeket a chip minden menetben egyformán mutat. A `pico8.sh` alapból
   ezt használja (`QBITS=7`), cserébe színenként 128 szint marad.
 
+A chip beállító regiszterei a fork katalógusának 2-es készletéből valók (`-g 2`, ez
+az alap), mert ezen a panelen ezzel a legkisebb a világító pixelek melletti szellemkép.
+A többi készlet a `-g` kapcsolóval próbálható ki.
+
 ## Források
 
 A protokoll a következő projektekből származik:

@@ -44,8 +44,9 @@
 //             the frame rate of what is being shown).
 //   -g N      chip register set, numbered as the FM6353 profiles in the catalog of
 //             kingdo9/rpi-rgb-led-matrix_pwm_experiment (1..8 and 11, the ones for
-//             1/32 scan; default 1 = the fork's built-in set). The sets differ in
-//             LED current and in per-colour settings that affect ghosting.
+//             1/32 scan). Default 2: on this panel it shows far less ghosting
+//             beside lit pixels than 1, the fork's built-in set. The sets differ
+//             in LED current and in per-colour settings.
 //   -p N      pattern: 0 solid colour, 1 colour ramps, 2 moving bar,
 //             3 row-alignment test (single-pixel lines along the panel's scan rows:
 //             they must be sharp, with black between them, when -L is right),
@@ -121,7 +122,7 @@ static const struct regset REGSETS[] = {
   {8,  {{0x0008,0x0008,0x0008},{0x1f70,0x1f70,0x1f70},{0x7f9c,0x679c,0x5f9c},{0x40f7,0x40f7,0x40f7},{0x0040,0x0040,0x0040}}},
   {11, {{0x0008,0x0008,0x0008},{0x1ff8,0x1ff8,0x1ff8},{0x7f9c,0x679c,0x5f9c},{0x40f7,0x40f7,0x40f7},{0x0040,0x0040,0x0040}}},
 };
-static const struct regset *regs = &REGSETS[0];
+static const struct regset *regs = &REGSETS[1];
 static uint32_t COLOUR_PINS[3];             // red, green and blue data pins
 
 // ---- peripherals (BCM2837, Pi 3) -----------------------------------------------
@@ -507,7 +508,7 @@ int main(int argc, char **argv) {
   int brightness = 50, drop_bits = 0, seconds = 0, divider = 32, dma_chan = 10, opt;
   int from_stdin = 0, updates = 0, stable_only = 0;
   double update_s = 0;
-  int regset_id = 1;
+  int regset_id = 2;
   while ((opt = getopt(argc, argv, "p:c:b:q:g:L:G:D:f:d:F:M:t:ivse")) != -1) {
     switch (opt) {
       case 'p': pattern = atoi(optarg); break;
