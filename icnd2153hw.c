@@ -1,5 +1,6 @@
-// icnd2153hw.c - like icnd2153.c, but the panel's grayscale clock (GCLK, the OE pin)
-// and the row switching come from hardware, so Linux interrupts cannot disturb them.
+// icnd2153hw.c - minimal driver for one ICND2153 panel. The panel's grayscale clock
+// (GCLK, the OE pin) and the row switching come from hardware, so Linux interrupts
+// cannot disturb them.
 //
 // Setup (fixed): Raspberry Pi 3B+, Active-3 style adapter with "regular" pinout,
 // 128x128 panel, ICND2153AP column drivers, shift-register row driver, 1/32 scan,
@@ -23,7 +24,7 @@
 // bits 0, two upload passes each ending with VSYNC). The PWM/DMA/mailbox setup
 // follows the method used by rpi_ws281x and pigpio.
 //
-// Build:  make icnd2153hw
+// Build:  make
 // Run:    sudo ./icnd2153hw -p 0 -c 255,0,0 -t 20
 //
 // Options:

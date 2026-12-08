@@ -1,12 +1,1 @@
-# c++
-*.o
-*.a
-*~
-*.so
-
-# env
-.envrc
-.direnv
-
-# python
-__pycache__/
+icnd2153hw
