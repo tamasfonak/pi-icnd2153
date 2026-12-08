@@ -70,6 +70,9 @@ if ! kill -0 "$PICO_PID" 2>/dev/null; then
   exit 1
 fi
 
+# -fps_mode passthrough: pass every grab on exactly once. Without it ffmpeg tries to
+# turn the grab into a constant frame rate and floods the pipe with duplicates.
 ffmpeg -loglevel error -f x11grab -draw_mouse 0 -framerate "$FPS" \
-  -video_size 128x128 -i "$XDISPLAY" -f rawvideo -pix_fmt rgb24 - |
+  -video_size 128x128 -i "$XDISPLAY" -fps_mode passthrough \
+  -f rawvideo -pix_fmt rgb24 - |
   sudo "$DIR/icnd2153hw" -s -e -b "$BRIGHTNESS" -q "$QBITS" $DRIVER_OPTS
