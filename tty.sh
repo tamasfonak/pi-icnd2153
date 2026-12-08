@@ -21,6 +21,11 @@
 #   FPS         screen grabs per second     (default: 30)
 #   XDISPLAY    X display number to use     (default: :8)
 #   DRIVER_OPTS further icnd2153hw options
+#   KBD         keyboard input device to pass on to the virtual screen (default:
+#               the first /dev/input/by-id/*-event-kbd). Needs the xkeys helper:
+#               sudo apt install -y libx11-dev libxtst-dev && make xkeys
+#   KBLAYOUT    keyboard layout for the virtual screen, e.g. hu (default: us;
+#               needs setxkbmap from the x11-xkb-utils package)
 
 DIR=$(cd "$(dirname "$0")" && pwd)
 FONT=${FONT:-5x8}
@@ -52,7 +57,7 @@ done
 Xvfb "$XDISPLAY" -screen 0 128x128x24 >/dev/null 2>&1 &
 XVFB_PID=$!
 XTERM_PID=
-trap 'kill $XTERM_PID $XVFB_PID 2>/dev/null' EXIT
+trap 'kill $XKEYS_PID $XTERM_PID $XVFB_PID 2>/dev/null' EXIT
 trap 'exit 0' INT TERM
 sleep 1
 
@@ -71,6 +76,16 @@ if ! kill -0 "$XTERM_PID" 2>/dev/null; then
   echo "xterm did not start, see /tmp/tty-panel.log:" >&2
   cat /tmp/tty-panel.log >&2
   exit 1
+fi
+
+# Pass a real keyboard on to the virtual screen, if the helper is built.
+XKEYS_PID=
+KBD=${KBD:-$(ls /dev/input/by-id/*-event-kbd 2>/dev/null | head -n 1)}
+if [ -x "$DIR/xkeys" ] && [ -n "$KBD" ]; then
+  [ -n "$KBLAYOUT" ] && DISPLAY=$XDISPLAY setxkbmap "$KBLAYOUT" 2>/dev/null
+  DISPLAY=$XDISPLAY "$DIR/xkeys" "$KBD" &
+  XKEYS_PID=$!
+  echo "keyboard: $KBD"
 fi
 
 echo "Terminal on the panel is running. In another terminal: tmux attach -t $SESSION"

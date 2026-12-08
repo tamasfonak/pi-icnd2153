@@ -43,6 +43,14 @@ Szöveges terminál a panelen (25×16 karakter az alap 5x8-as betűvel):
     ./tty.sh
     tmux attach -t panel        # egy másik terminálban: amit itt gépelsz, a panelen látszik
 
+USB-billentyűzet a PICO-8-hoz és a terminálhoz (a virtuális képernyőnek nincs saját
+billentyűzete, ezt egy kis segédprogram pótolja):
+
+    sudo apt install -y libx11-dev libxtst-dev x11-xkb-utils
+    make xkeys
+    KBLAYOUT=hu ./pico8.sh console     # a PICO-8 saját parancssora
+    KBLAYOUT=hu ./tty.sh
+
 A kapcsolók teljes listája az `icnd2153hw.c` elején található.
 
 ## Ismert korlát

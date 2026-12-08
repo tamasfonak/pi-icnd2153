@@ -8,6 +8,7 @@
 #         the Raspberry Pi build of PICO-8 unpacked in ~/pico-8
 #
 # Usage:  ./pico8.sh                 start in splore (cartridge browser)
+#         ./pico8.sh console         start at PICO-8's own command prompt
 #         ./pico8.sh -run game.p8    start a cartridge
 #         ./pico8.sh -run "$PWD/test.p8"   the colour and geometry test
 #
@@ -23,8 +24,13 @@
 #               (default: 7, which keeps moving pictures free of flicker)
 #   XDISPLAY    X display number to use    (default: :7)
 #   DRIVER_OPTS further icnd2153hw options, e.g. DRIVER_OPTS="-d 6"
+#   KBD         keyboard input device to pass on to the virtual screen (default:
+#               the first /dev/input/by-id/*-event-kbd). Needs the xkeys helper:
+#               sudo apt install -y libx11-dev libxtst-dev && make xkeys
+#   KBLAYOUT    keyboard layout for the virtual screen, e.g. hu (default: us;
+#               needs setxkbmap from the x11-xkb-utils package)
 #
-# Control is by USB gamepad: the virtual screen has no keyboard.
+# Control is by USB gamepad, or by keyboard once the xkeys helper is built.
 # Sound needs a USB audio device; without one PICO-8 runs silent.
 
 DIR=$(cd "$(dirname "$0")" && pwd)
@@ -63,12 +69,16 @@ for tool in Xvfb ffmpeg; do
   fi
 done
 
-[ $# -eq 0 ] && set -- -splore
+if [ $# -eq 0 ]; then
+  set -- -splore
+elif [ "$1" = console ]; then
+  shift                                   # no -splore: PICO-8 boots to its prompt
+fi
 
 Xvfb "$XDISPLAY" -screen 0 128x128x24 >/dev/null 2>&1 &
 XVFB_PID=$!
 PICO_PID=
-trap 'kill $PICO_PID $XVFB_PID 2>/dev/null' EXIT
+trap 'kill $XKEYS_PID $PICO_PID $XVFB_PID 2>/dev/null' EXIT
 trap 'exit 0' INT TERM
 sleep 1
 
@@ -81,6 +91,16 @@ if ! kill -0 "$PICO_PID" 2>/dev/null; then
   echo "PICO-8 did not start, see /tmp/pico8.log:" >&2
   cat /tmp/pico8.log >&2
   exit 1
+fi
+
+# Pass a real keyboard on to the virtual screen, if the helper is built.
+XKEYS_PID=
+KBD=${KBD:-$(ls /dev/input/by-id/*-event-kbd 2>/dev/null | head -n 1)}
+if [ -x "$DIR/xkeys" ] && [ -n "$KBD" ]; then
+  [ -n "$KBLAYOUT" ] && DISPLAY=$XDISPLAY setxkbmap "$KBLAYOUT" 2>/dev/null
+  DISPLAY=$XDISPLAY "$DIR/xkeys" "$KBD" &
+  XKEYS_PID=$!
+  echo "keyboard: $KBD"
 fi
 
 ffmpeg -loglevel error -f x11grab -draw_mouse 0 -framerate "$FPS" \
