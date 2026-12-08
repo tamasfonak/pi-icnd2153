@@ -27,6 +27,13 @@
 // Run:    sudo ./icnd2153hw -p 0 -c 255,0,0 -t 20
 //
 // Options:
+//   -s        show pictures from standard input instead of a test pattern: raw
+//             128x128 RGB frames, 3 bytes per pixel, 49152 bytes per frame. After
+//             the input ends the last picture stays until Ctrl-C. Examples:
+//               ffmpeg -loglevel error -i pic.png -vf scale=128:128 -f rawvideo \
+//                 -pix_fmt rgb24 - | sudo ./icnd2153hw -s
+//               ffmpeg -loglevel error -re -stream_loop -1 -i anim.gif \
+//                 -vf scale=128:128 -f rawvideo -pix_fmt rgb24 - | sudo ./icnd2153hw -s
 //   -p N      pattern: 0 solid colour, 1 colour ramps, 2 moving bar
 //   -c R,G,B  colour for pattern 0 (default 255,0,0)
 //   -b N      brightness 1..100 (default 50)
@@ -47,6 +54,7 @@
 // on the real panel.
 
 #define _GNU_SOURCE
+#include <errno.h>
 #include <fcntl.h>
 #include <math.h>
 #include <signal.h>
@@ -372,6 +380,26 @@ static void draw(int t) {
     }
 }
 
+// Read one whole frame from standard input into img. Returns 1 on success, 0 at
+// end of input or when the program is being stopped.
+static int read_frame(void) {
+  size_t have = 0;
+  while (have < sizeof(img)) {
+    if (stop_flag) return 0;
+    ssize_t r = read(0, (uint8_t *)img + have, sizeof(img) - have);
+    if (r > 0) have += (size_t)r;
+    else if (r == 0) return 0;
+    else if (errno != EINTR) { perror("read"); return 0; }
+  }
+  return 1;
+}
+
+static double now_s(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return ts.tv_sec + ts.tv_nsec * 1e-9;
+}
+
 // ---- setup / teardown --------------------------------------------------------------
 static void on_signal(int s) { (void)s; stop_flag = 1; }
 
@@ -404,7 +432,9 @@ static void shutdown_hw(void) {
 
 int main(int argc, char **argv) {
   int brightness = 50, drop_bits = 0, seconds = 0, divider = 32, dma_chan = 10, opt;
-  while ((opt = getopt(argc, argv, "p:c:b:q:L:G:D:f:d:F:M:t:iv")) != -1) {
+  int from_stdin = 0, updates = 0;
+  double update_s = 0;
+  while ((opt = getopt(argc, argv, "p:c:b:q:L:G:D:f:d:F:M:t:ivs")) != -1) {
     switch (opt) {
       case 'p': pattern = atoi(optarg); break;
       case 'c': sscanf(optarg, "%d,%d,%d", &solid[0], &solid[1], &solid[2]); break;
@@ -420,6 +450,7 @@ int main(int argc, char **argv) {
       case 't': seconds = atoi(optarg); break;
       case 'i': reinit_each_pass = 1; break;
       case 'v': verbose = 1; break;
+      case 's': from_stdin = 1; break;
       default:
         fprintf(stderr, "see the comment at the top of icnd2153hw.c for options\n");
         return 1;
@@ -544,19 +575,38 @@ int main(int argc, char **argv) {
 
   if (seconds > 0) alarm(seconds);
 
-  draw(0);
-  build_stream(stream);
-  update();
-  for (int t = 1; !stop_flag; t++) {
-    if (pattern == 2) {
-      draw(t);
+  if (from_stdin) {
+    // Each frame is shown as soon as it has been read; the scan itself is in
+    // hardware, so waiting for input does not disturb the picture.
+    while (!stop_flag && read_frame()) {
+      double t0 = now_s();
       build_stream(stream);
       update();
-      usleep(1000000 / fps);
-    } else {
-      usleep(100000);
+      update_s += now_s() - t0;
+      updates++;
+    }
+    while (!stop_flag) usleep(100000);
+  } else {
+    draw(0);
+    build_stream(stream);
+    update();
+    for (int t = 1; !stop_flag; t++) {
+      if (pattern == 2) {
+        double t0 = now_s();
+        draw(t);
+        build_stream(stream);
+        update();
+        update_s += now_s() - t0;
+        updates++;
+        usleep(1000000 / fps);
+      } else {
+        usleep(100000);
+      }
     }
   }
+  if (updates)
+    printf("pictures shown: %d, %.1f ms each on average\n", updates,
+           update_s / updates * 1000);
 
   uint32_t sta = pwm[PWM_STA];
   printf("exit: PWM status %08x%s%s, DMA debug %08x\n", (unsigned)sta,
