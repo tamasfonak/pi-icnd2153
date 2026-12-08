@@ -355,7 +355,11 @@ static void update(void) {
       GPCLR = CLK | LAT;
       pause_writes(dly);
     }
+    // A few more clocks with LAT low. In the fork and in the ESP32 driver CLK keeps
+    // running after the last data latch; without them the final words may not be
+    // taken over by the chips (seen as missing pixels in a corner).
     GPCLR = DATA;
+    for (int i = 0; i < 32; i++) slow_clock();
     if (!request_vsync()) fprintf(stderr, "VSYNC not seen: is the DMA chain running?\n");
   }
 }
