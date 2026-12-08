@@ -9,6 +9,7 @@
 #
 # Usage:  ./pico8.sh                 start in splore (cartridge browser)
 #         ./pico8.sh -run game.p8    start a cartridge
+#         ./pico8.sh -run "$PWD/test.p8"   the colour and geometry test
 #
 # Settings (environment variables):
 #   PICO8_DIR   where PICO-8 is unpacked   (default: ~/pico-8)

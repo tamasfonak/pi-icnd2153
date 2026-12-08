@@ -35,6 +35,7 @@ PICO-8:
 
     sudo apt install -y xvfb ffmpeg libsdl2-2.0-0
     ./pico8.sh
+    ./pico8.sh -run "$PWD/test.p8"    # tesztábra: a 16 szín, szélek, sarkok, mozgás
 
 A kapcsolók teljes listája az `icnd2153hw.c` elején található.
 
