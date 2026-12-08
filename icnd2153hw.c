@@ -37,7 +37,9 @@
 //                 -f rawvideo -pix_fmt rgb24 - | sudo ./icnd2153hw -s
 //               ffmpeg -loglevel error -re -stream_loop -1 -i anim.gif
 //                 -vf scale=128:128 -f rawvideo -pix_fmt rgb24 - | sudo ./icnd2153hw -s
-//   -p N      pattern: 0 solid colour, 1 colour ramps, 2 moving bar
+//   -p N      pattern: 0 solid colour, 1 colour ramps, 2 moving bar,
+//             3 row-alignment test (single-pixel lines along the panel's scan rows:
+//             they must be sharp, with black between them, when -L is right)
 //   -c R,G,B  colour for pattern 0 (default 255,0,0)
 //   -b N      brightness 1..100 (default 50)
 //   -q N      zero the lowest N of the 14 grayscale bits (default 0)
@@ -189,22 +191,30 @@ static void add_burst(int n) {
   if (n > 0) words[nwords++] = 0xAAAAAAAAu & ~((1u << (32 - 2 * n)) - 1);
 }
 
+// Add the same GPIO write twice, so the level is held for two control blocks.
+static void add_ev2(int m, int set, uint32_t mask) {
+  add_ev(m, set, mask);
+  add_ev(m, set, mask);
+}
+
 // Gap between rows: empty words, with the row-shift pulse on A during the second
-// one (C together with A on the wrap). With VSYNC: extra empty words in which LAT
-// is held high for three clocks, followed by one spacer clock as the fork does.
+// one (C together with A on the wrap). With VSYNC: a quiet zone of twelve more
+// empty words, and in the middle of it LAT held high for three clocks, followed
+// by one spacer clock as the fork does. The quiet zone keeps VSYNC clear of the
+// clock bursts even if the FIFO delay is off by a few words.
 static void add_gap(int wrap, int with_vsync) {
   int base = nwords;
   for (int g = 0; g < gap_words; g++) words[nwords++] = 0;
   add_ev(base + 1, 1, wrap ? (RA | RC) : RA);
   add_ev(base + 2, 0, RA | RC);
   if (wrap && with_vsync) {
-    for (int g = 0; g < 4; g++) words[nwords++] = 0;
-    int m = base + 3;
-    add_ev(m, 1, LAT);
-    for (int i = 0; i < 3; i++) { add_ev(m, 1, CLK); add_ev(m, 0, CLK); }
-    add_ev(m, 0, LAT);
-    add_ev(m, 1, CLK);
-    add_ev(m, 0, CLK);
+    for (int g = 0; g < 12; g++) words[nwords++] = 0;
+    int m = base + gap_words + 5;
+    add_ev2(m, 1, LAT);
+    for (int i = 0; i < 3; i++) { add_ev2(m, 1, CLK); add_ev2(m, 0, CLK); }
+    add_ev2(m, 0, LAT);
+    add_ev2(m, 1, CLK);
+    add_ev2(m, 0, CLK);
   }
 }
 
@@ -380,9 +390,15 @@ static void draw(int t) {
         px[0] = (band == 0 || band == 3) ? lvl : 0;
         px[1] = (band == 1 || band == 3) ? lvl : 0;
         px[2] = (band == 2 || band == 3) ? lvl : 0;
-      } else {
+      } else if (pattern == 2) {
         int bar = ((x - t * 2) & 127) < 8;
         px[0] = px[1] = px[2] = bar ? 255 : 40;
+      } else {
+        // Scan rows run along the picture's vertical direction (the panel is
+        // mounted rotated), so vertical lines exercise single scan rows: every
+        // second column in the upper half, every eighth in the lower half.
+        int on = (y < 64) ? ((x & 1) == 0) : ((x & 7) == 0);
+        px[0] = px[1] = px[2] = on ? 255 : 0;
       }
     }
 }
@@ -466,7 +482,7 @@ int main(int argc, char **argv) {
   if (brightness < 1 || brightness > 100 || drop_bits < 0 || drop_bits > 13 ||
       lat_words < 0 || lat_words > 7 || gap_words < 4 || gap_words > 16 ||
       divider < 2 || divider > 4095 || first_burst < 1 || first_burst > BURST ||
-      dly < 0 || fps < 1 || pattern < 0 || pattern > 2 || dma_chan < 0 ||
+      dly < 0 || fps < 1 || pattern < 0 || pattern > 3 || dma_chan < 0 ||
       dma_chan > 14) {
     fprintf(stderr, "option out of range\n");
     return 1;
