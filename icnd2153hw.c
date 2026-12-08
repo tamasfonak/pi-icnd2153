@@ -30,7 +30,8 @@
 // Options:
 //   -s        show pictures from standard input instead of a test pattern: raw
 //             128x128 RGB frames, 3 bytes per pixel, 49152 bytes per frame. After
-//             the input ends the last picture stays until Ctrl-C. Examples:
+//             the input ends the last picture stays until Ctrl-C. Frames equal to
+//             the one already shown are not uploaded again. Examples:
 //             (each example is one command line)
 //               ffmpeg -loglevel error -i pic.png -vf scale=128:128
 //                 -f rawvideo -pix_fmt rgb24 - | sudo ./icnd2153hw -s
@@ -584,13 +585,21 @@ int main(int argc, char **argv) {
   if (from_stdin) {
     // Each frame is shown as soon as it has been read; the scan itself is in
     // hardware, so waiting for input does not disturb the picture.
+    // A frame identical to the one on the panel is not uploaded again: the chip
+    // keeps the picture, and every upload briefly disturbs the display.
+    static uint8_t shown[H][W][3];
+    int have_shown = 0, skipped = 0;
     while (!stop_flag && read_frame()) {
+      if (have_shown && memcmp(shown, img, sizeof(img)) == 0) { skipped++; continue; }
       double t0 = now_s();
       build_stream(stream);
       update();
       update_s += now_s() - t0;
       updates++;
+      memcpy(shown, img, sizeof(img));
+      have_shown = 1;
     }
+    if (skipped) printf("unchanged frames skipped: %d\n", skipped);
     while (!stop_flag) usleep(100000);
   } else {
     draw(0);
