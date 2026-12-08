@@ -30,9 +30,10 @@
 //   -s        show pictures from standard input instead of a test pattern: raw
 //             128x128 RGB frames, 3 bytes per pixel, 49152 bytes per frame. After
 //             the input ends the last picture stays until Ctrl-C. Examples:
-//               ffmpeg -loglevel error -i pic.png -vf scale=128:128 -f rawvideo \
-//                 -pix_fmt rgb24 - | sudo ./icnd2153hw -s
-//               ffmpeg -loglevel error -re -stream_loop -1 -i anim.gif \
+//             (each example is one command line)
+//               ffmpeg -loglevel error -i pic.png -vf scale=128:128
+//                 -f rawvideo -pix_fmt rgb24 - | sudo ./icnd2153hw -s
+//               ffmpeg -loglevel error -re -stream_loop -1 -i anim.gif
 //                 -vf scale=128:128 -f rawvideo -pix_fmt rgb24 - | sudo ./icnd2153hw -s
 //   -p N      pattern: 0 solid colour, 1 colour ramps, 2 moving bar
 //   -c R,G,B  colour for pattern 0 (default 255,0,0)
