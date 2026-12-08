@@ -54,7 +54,7 @@ Szöveges terminál a panelen (25×16 karakter az alap 5x8-as betűvel):
 A PICO-8 USB-gamepaddel vezérelhető; a terminálba a `tmux attach` ablakból lehet gépelni.
 
 A kapcsolók teljes listája az `icnd2153hw.c` elején található. Hogy mi miért lett
-így beállítva, és mi nem vált be, azt a `TAPASZTALATOK.md` írja le.
+így beállítva, és mi nem vált be, azt a `LESSONS.md` írja le.
 
 ## Ismert korlát
 

@@ -75,7 +75,7 @@
 //   -v        print each setup step (to see where a crash happens)
 //
 // Written without access to the hardware and tuned from the owner's reports on the
-// real panel; the findings are collected in TAPASZTALATOK.md.
+// real panel; the findings are collected in LESSONS.md.
 
 #define _GNU_SOURCE
 #include <errno.h>
