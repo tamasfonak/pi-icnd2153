@@ -37,6 +37,12 @@ PICO-8:
     ./pico8.sh
     ./pico8.sh -run "$PWD/test.p8"    # tesztábra: a 16 szín, szélek, sarkok, mozgás
 
+Szöveges terminál a panelen (25×16 karakter az alap 5x8-as betűvel):
+
+    sudo apt install -y xvfb ffmpeg xterm tmux xfonts-base
+    ./tty.sh
+    tmux attach -t panel        # egy másik terminálban: amit itt gépelsz, a panelen látszik
+
 A kapcsolók teljes listája az `icnd2153hw.c` elején található.
 
 ## Ismert korlát
