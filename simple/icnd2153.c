@@ -33,6 +33,7 @@
 //   -F N      frames per second for pattern 2 (default 30)
 //   -C N      CPU core for the scan loop (default 3)
 //   -r        real-time priority for the scan loop (also disables RT throttling)
+//   -j        measure how often the scan loop gets stalled (printed at exit)
 //   -t N      stop after N seconds (default: run until Ctrl-C)
 //
 // Not hardware-tested by its author: written from the sources above, to be tried
@@ -276,6 +277,45 @@ static void *animate(void *arg) {
   return NULL;
 }
 
+// ---- stall measurement (-j) ---------------------------------------------------
+
+// Every row period should take the same time. Anything longer means the scan loop
+// was held up (interrupt, scheduler), and the LEDs lit at that moment stayed on.
+static uint64_t jit_rows, jit_over[5], jit_max_ns, jit_min_ns = ~0ull, jit_last_ns;
+static const uint64_t JIT_LIMIT_NS[5] = {1000, 3000, 10000, 30000, 100000};
+
+static inline uint64_t now_ns(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC_RAW, &ts);
+  return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+// Called once per row period, in the blank part. Discards the first sample after a
+// restart (last = 0) and compares each row time with the shortest one seen so far.
+static inline void jitter_sample(void) {
+  uint64_t t = now_ns();
+  if (jit_last_ns) {
+    uint64_t d = t - jit_last_ns;
+    if (d < jit_min_ns) jit_min_ns = d;
+    uint64_t extra = d - jit_min_ns;
+    for (int i = 0; i < 5; i++) if (extra > JIT_LIMIT_NS[i]) jit_over[i]++;
+    if (extra > jit_max_ns) jit_max_ns = extra;
+    jit_rows++;
+  }
+  jit_last_ns = t;
+}
+
+static void jitter_report(double run_s) {
+  if (!jit_rows || run_s <= 0) return;
+  printf("stall report: %llu rows in %.1f s, normal row %.2f us\n",
+         (unsigned long long)jit_rows, run_s, jit_min_ns / 1000.0);
+  for (int i = 0; i < 5; i++)
+    printf("  rows more than %3llu us late: %8llu  (%.1f per second)\n",
+           (unsigned long long)(JIT_LIMIT_NS[i] / 1000),
+           (unsigned long long)jit_over[i], jit_over[i] / run_s);
+  printf("  longest stall: %.1f us\n", jit_max_ns / 1000.0);
+}
+
 // ---- setup -------------------------------------------------------------------
 
 static void on_signal(int s) { (void)s; stop_flag = 1; }
@@ -294,7 +334,8 @@ static double now_s(void) {
 
 int main(int argc, char **argv) {
   int brightness = 50, drop_bits = 0, core = 3, realtime = 0, seconds = 0, opt;
-  while ((opt = getopt(argc, argv, "p:c:b:q:d:f:F:C:t:ir")) != -1) {
+  int jitter = 0;
+  while ((opt = getopt(argc, argv, "p:c:b:q:d:f:F:C:t:irj")) != -1) {
     switch (opt) {
       case 'p': pattern = atoi(optarg); break;
       case 'c': sscanf(optarg, "%d,%d,%d", &solid[0], &solid[1], &solid[2]); break;
@@ -307,6 +348,7 @@ int main(int argc, char **argv) {
       case 't': seconds = atoi(optarg); break;
       case 'i': reinit_each_pass = 1; break;
       case 'r': realtime = 1; break;
+      case 'j': jitter = 1; break;
       default:
         fprintf(stderr, "see the comment at the top of icnd2153.c for options\n");
         return 1;
@@ -386,18 +428,28 @@ int main(int argc, char **argv) {
   if (seconds > 0) alarm(seconds);
 
   int first = 1;
+  double run_start = now_s();
   while (!stop_flag) {
     if (atomic_load(&ready)) {
       update(next_stream, first);
       first = 0;
       atomic_store(&ready, 0);
+      jit_last_ns = 0;
     }
-    for (int i = 0; i < SCAN * ROW_CLKS; i++) slot(0);
+    // Line the loop up with the blank part of the row, so the time stamp below is
+    // taken while the LEDs are off.
+    while (phase != BURST + 2) slot(0);
+    for (int r = 0; r < SCAN; r++) {
+      for (int i = 0; i < ROW_CLKS; i++) slot(0);
+      if (jitter) jitter_sample();
+    }
   }
+  double run_s = now_s() - run_start;
 
   if (have_anim) pthread_join(anim, NULL);
   update(black_stream, first);
   sync_to_wrap();
   GPCLR = DATA | OE | CLK | LAT | ROWPINS;
+  if (jitter) jitter_report(run_s);
   return 0;
 }
