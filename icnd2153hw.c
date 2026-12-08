@@ -19,7 +19,7 @@
 //     copy once after each upload pass.
 //
 // Protocol sources: the FM6353 profile of this repository (init sequence, register
-// values, row pulses, upload order, first burst of 78 after VSYNC), board707's
+// values, row pulses, upload order, VSYNC), board707's
 // DMD_STM32 and n0cturnality's ESP32-ICND2153-Panel (14-bit values with the two top
 // bits 0, two upload passes each ending with VSYNC). The PWM/DMA/mailbox setup
 // follows the method used by rpi_ws281x and pigpio.
@@ -62,7 +62,8 @@
 //             with the clock coming out of the PWM FIFO (default 3; try 0..7)
 //   -G N      empty words in the gap between rows (default 4, range 4..16)
 //   -D N      PWM clock divider; clock pulses run at 250/N MHz (default 32 = 7.8 MHz)
-//   -f N      clock pulses in the first burst after VSYNC (default 78, as the fork)
+//   -f N      clock pulses in the first burst after VSYNC (default 138 = a full row;
+//             the fork's 78 left faint trails on pictures that keep changing)
 //   -d N      upload timing: GPIO writes of data setup time before each clock edge
 //             and of clock high time (default 3; larger is slower and safer)
 //   -i        re-send the registers before every upload pass
@@ -208,7 +209,7 @@ static void add_cb(uint32_t value, uint32_t dst_bus, int paced) {
 }
 
 // ---- scan chains ----------------------------------------------------------------
-static int lat_words = 3, gap_words = 4, first_burst = 78;
+static int lat_words = 3, gap_words = 4, first_burst = BURST;
 
 struct ev { int m, set; uint32_t mask; };   // GPIO write at the start of output word m
 enum { MAX_WORDS = 2048, MAX_EV = 512 };
