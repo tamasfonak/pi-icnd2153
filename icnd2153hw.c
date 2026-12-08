@@ -42,7 +42,11 @@
 //             they must be sharp, with black between them, when -L is right)
 //   -c R,G,B  colour for pattern 0 (default 255,0,0)
 //   -b N      brightness 1..100 (default 50)
-//   -q N      zero the lowest N of the 14 grayscale bits (default 0)
+//   -q N      round away the lowest N of the 14 grayscale bits (default 0). The chip
+//             spreads the low 7 bits over the 128 passes of its cycle, and every
+//             picture update restarts that cycle, so with moving pictures the low
+//             bits make dim areas flicker. Try 4..7; 7 uses only what every pass
+//             shows identically.
 //   -L N      how many words the GPIO row pulses are delayed in the chain to line up
 //             with the clock coming out of the PWM FIFO (default 3; try 0..7)
 //   -G N      empty words in the gap between rows (default 4, range 4..16)
@@ -319,8 +323,10 @@ static void make_lut(int brightness, int drop_bits) {
     double v = c * brightness / 255.0;
     double l = (v <= 8) ? v / 902.3 : pow((v + 16) / 116.0, 3);
     long out = lround(l * 16383.0);
-    if (out > 16383) out = 16383;
-    lut[c] = (uint16_t)(out & ~((1L << drop_bits) - 1));
+    long step = 1L << drop_bits;
+    out = (out + step / 2) / step * step;   // round to the remaining bits
+    if (out > 16383) out = 16383 / step * step;
+    lut[c] = (uint16_t)out;
   }
 }
 
