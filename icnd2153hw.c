@@ -68,6 +68,7 @@
 #include <fcntl.h>
 #include <math.h>
 #include <signal.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -244,18 +245,18 @@ static void build_chain(int with_vsync, int *first, int *last) {
 
 static int a_first, a_last, b_first, b_last, a_nwords;
 
-// Route the scan through the VSYNC copy of the chain exactly once.
+// Route the scan through the VSYNC copy of the chain exactly once: point the end
+// of the normal loop at copy B. B's first control block points it back at the
+// normal loop, so B runs once no matter how long this program is kept waiting.
 static int request_vsync(void) {
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC, &ts);
   double limit = ts.tv_sec + ts.tv_nsec * 1e-9 + 0.5;
   cbs[a_last].next = cb_bus(b_first);
-  int seen = 0;
   for (;;) {
     uint32_t cur = dma[DMA_CONBLK];
     int in_b = cur >= cb_bus(b_first) && cur <= cb_bus(b_last);
-    if (!seen && in_b) { seen = 1; cbs[a_last].next = cb_bus(a_first); }
-    if (seen && !in_b) break;
+    if (cbs[a_last].next == cb_bus(a_first) && !in_b) break;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     if (ts.tv_sec + ts.tv_nsec * 1e-9 > limit) {
       cbs[a_last].next = cb_bus(a_first);
@@ -540,7 +541,11 @@ int main(int argc, char **argv) {
   // to A.
   build_chain(0, &a_first, &a_last);
   a_nwords = nwords;
-  build_chain(1, &b_first, &b_last);
+  // B starts with a block that writes "next = start of A" into A's last block.
+  b_first = ncb;
+  add_cb(cb_bus(a_first), cb_bus(a_last) + offsetof(struct cb, next), 0);
+  int b_body;
+  build_chain(1, &b_body, &b_last);
   cbs[a_last].next = cb_bus(a_first);
   cbs[b_last].next = cb_bus(a_first);
 
