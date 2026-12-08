@@ -66,6 +66,8 @@
 //   -d N      upload timing: GPIO writes of data setup time before each clock edge
 //             and of clock high time (default 3; larger is slower and safer)
 //   -i        re-send the registers before every upload pass
+//   -u N      upload passes per picture, each ending with VSYNC (default 2; 1 is a
+//             test: half as many VSYNCs, picture may not be taken over fully)
 //   -F N      frames per second for pattern 2 (default 30)
 //   -M N      DMA channel (default 10)
 //   -t N      stop after N seconds (default: run until Ctrl-C)
@@ -394,11 +396,11 @@ static void build_stream(uint32_t *s) {
       }
 }
 
-static int reinit_each_pass = 0;
+static int reinit_each_pass = 0, upload_passes = 2;
 
-// Show the picture in `stream`: two upload passes, each followed by VSYNC.
+// Show the picture in `stream`: upload passes (two by default), each followed by VSYNC.
 static void update(void) {
-  for (int pass = 0; pass < 2; pass++) {
+  for (int pass = 0; pass < upload_passes; pass++) {
     if (reinit_each_pass) init_seq(0);
     for (int i = 0; i < UPLOAD_CLKS; i++) {
       // Data (and LAT) are put on the pins first and get a setup time before the
@@ -509,7 +511,7 @@ int main(int argc, char **argv) {
   int from_stdin = 0, updates = 0, stable_only = 0;
   double update_s = 0;
   int regset_id = 2;
-  while ((opt = getopt(argc, argv, "p:c:b:q:g:L:G:D:f:d:F:M:t:ivse")) != -1) {
+  while ((opt = getopt(argc, argv, "p:c:b:q:g:L:G:D:f:d:F:M:t:u:ivse")) != -1) {
     switch (opt) {
       case 'p': pattern = atoi(optarg); break;
       case 'c': sscanf(optarg, "%d,%d,%d", &solid[0], &solid[1], &solid[2]); break;
@@ -525,6 +527,7 @@ int main(int argc, char **argv) {
       case 'M': dma_chan = atoi(optarg); break;
       case 't': seconds = atoi(optarg); break;
       case 'i': reinit_each_pass = 1; break;
+      case 'u': upload_passes = atoi(optarg); break;
       case 'v': verbose = 1; break;
       case 's': from_stdin = 1; break;
       case 'e': stable_only = 1; break;
@@ -537,7 +540,7 @@ int main(int argc, char **argv) {
       lat_words < 0 || lat_words > 7 || gap_words < 4 || gap_words > 16 ||
       divider < 2 || divider > 4095 || first_burst < 1 || first_burst > BURST ||
       dly < 0 || fps < 1 || pattern < 0 || pattern > 4 || dma_chan < 0 ||
-      dma_chan > 14) {
+      dma_chan > 14 || upload_passes < 1 || upload_passes > 4) {
     fprintf(stderr, "option out of range\n");
     return 1;
   }
