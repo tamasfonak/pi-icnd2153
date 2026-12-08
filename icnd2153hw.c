@@ -52,7 +52,8 @@
 //   -G N      empty words in the gap between rows (default 4, range 4..16)
 //   -D N      PWM clock divider; clock pulses run at 250/N MHz (default 32 = 7.8 MHz)
 //   -f N      clock pulses in the first burst after VSYNC (default 78, as the fork)
-//   -d N      extra GPIO writes per data clock edge during upload (default 3)
+//   -d N      upload timing: GPIO writes of data setup time before each clock edge
+//             and of clock high time (default 3; larger is slower and safer)
 //   -i        re-send the registers before every upload pass
 //   -F N      frames per second for pattern 2 (default 30)
 //   -M N      DMA channel (default 10)
@@ -296,6 +297,7 @@ static void send_reg(uint16_t word, int lat_n) {
     for (int bit = 15; bit >= 0; bit--) {
       if (remaining == lat_n) GPSET = LAT;
       if (word & (1u << bit)) GPSET = DATA; else GPCLR = DATA;
+      pause_writes(dly + 4);                // data setup time before the clock edge
       slow_clock();
       remaining--;
     }
@@ -365,13 +367,15 @@ static void update(void) {
   for (int pass = 0; pass < 2; pass++) {
     if (reinit_each_pass) init_seq(0);
     for (int i = 0; i < UPLOAD_CLKS; i++) {
+      // Data (and LAT) are put on the pins first and get a setup time before the
+      // rising clock edge; they change again only after the clock has gone low.
       uint32_t bits = stream[i];
       GPCLR = DATA & ~bits;
       GPSET = bits;
+      pause_writes(dly);
       GPSET = CLK;
       pause_writes(dly);
       GPCLR = CLK | LAT;
-      pause_writes(dly);
     }
     // A few more clocks with LAT low. In the fork and in the ESP32 driver CLK keeps
     // running after the last data latch; without them the final words may not be

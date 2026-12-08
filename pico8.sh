@@ -18,6 +18,7 @@
 #   QBITS       grayscale bits to round away, the -q option of icnd2153hw
 #               (default: 7, which keeps moving pictures free of flicker)
 #   XDISPLAY    X display number to use    (default: :7)
+#   DRIVER_OPTS further icnd2153hw options, e.g. DRIVER_OPTS="-d 6"
 #
 # Control is by USB gamepad: the virtual screen has no keyboard.
 # Sound needs a USB audio device; without one PICO-8 runs silent.
@@ -69,4 +70,4 @@ fi
 
 ffmpeg -loglevel error -f x11grab -draw_mouse 0 -framerate "$FPS" \
   -video_size 128x128 -i "$XDISPLAY" -f rawvideo -pix_fmt rgb24 - |
-  sudo "$DIR/icnd2153hw" -s -b "$BRIGHTNESS" -q "$QBITS"
+  sudo "$DIR/icnd2153hw" -s -b "$BRIGHTNESS" -q "$QBITS" $DRIVER_OPTS
